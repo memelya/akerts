@@ -1063,6 +1063,54 @@ function create(main){
   if(!bad)box.classList.add('is-clean');
   return box;
  }
+ /* --- черновик доклада: сверка с мастер-системой, зона, месяц, текст для Телеграма --- */
+ const reportDialog=el('dialog','pulse-dialog pr-dialog');document.body.append(reportDialog);
+ async function openReport(p){
+  reportDialog.replaceChildren(el('p','pulse-muted','Собираем черновик…'));reportDialog.showModal();
+  let r,check;
+  try{[r,check]=await Promise.all([post({action:'report-draft',channel:p.channel,id:p.id,since:p.since||null}),post({action:'survey-check',channel:p.channel,id:p.id}).catch(()=>null)]);}
+  catch(e){reportDialog.replaceChildren(el('p','pulse-status is-error',e.message),button('Закрыть',()=>reportDialog.close(),'pulse-btn ghost'));return;}
+  const screen=r.channel==='success_screen',body=el('div','pr-body'),num=v=>v==null?'—':nf.format(Math.round(v)),dec=v=>v==null?'—':cf.format(v);
+  const head=el('div','pr-head');head.append(el('h2','','Черновик доклада · #'+r.id+' '+r.name),el('p','pulse-muted',r.channelLabel+' · дни проблемы '+spanLabel(r.from,r.to)+'. Цифры собирает платформа, причину и отправку решаете вы.'));
+  // 1. Текст для Телеграма
+  const tg=el('section','pr-sec');tg.append(el('h3','','1. Быстрый доклад для Телеграма'));
+  const area=el('textarea','pr-text');area.value=r.telegram;area.rows=5;area.setAttribute('aria-label','Текст доклада');
+  const tgLine=el('p','pulse-status');tgLine.setAttribute('role','status');
+  const copy=async(text,line,label)=>{try{await navigator.clipboard.writeText(text);line.textContent=label;}catch{line.textContent='Не удалось скопировать: выделите текст и нажмите Ctrl+C.';}};
+  tg.append(area,(()=>{const row=el('div','pulse-row');row.append(button('Скопировать текст',()=>copy(area.value,tgLine,area.value.includes('[ваш вывод]')?'Скопировано. Не забудьте заменить [ваш вывод] на причину.':'Скопировано.'),'pulse-btn accent'));return row;})(),tgLine);
+  // 2. Этап и зона
+  const zs=el('section','pr-sec');zs.append(el('h3','','2. Где сломалось'));
+  const zone=el('p','pr-zone');zone.append(el('b','',r.zone),document.createTextNode(r.step?' · этап: '+r.step:''));zs.append(zone);
+  const st=r.stage,t=r.totals,ztab=el('table','pulse-table pr-table'),zh=el('tr');for(const x of ['Этап','Обычно','Факт','Изменение'])zh.append(el('th','',x));ztab.append(zh);
+  const pct=v=>v==null?'—':(v>0?'+':v<0?'−':'')+df.format(Math.abs(v))+'%',pp=(a,b)=>a==null||b==null?'—':(b-a>0?'+':b-a<0?'−':'')+df.format(Math.abs(b-a))+' п.п.';
+  const zrows=[['События',num(t.usual.events),num(t.current.events),pct(st.events)]];
+  if(!screen)zrows.push(['Доля стоп-листов',st.stopShare[0]==null?'—':df.format(st.stopShare[0])+'%',st.stopShare[1]==null?'—':df.format(st.stopShare[1])+'%',pp(...st.stopShare)],['Доля политики контактов',st.policyShare[0]==null?'—':df.format(st.policyShare[0])+'%',st.policyShare[1]==null?'—':df.format(st.policyShare[1])+'%',pp(...st.policyShare)]);
+  zrows.push([screen?'Показы':'Отправки',num(t.usual.sends),num(t.current.sends),pct(st.sends)],['Ответы',num(t.usual.answers),num(t.current.answers),pct(st.answers)],['CSI',dec(t.csiUsual),dec(t.csi),t.csi!=null&&t.csiUsual!=null?(t.csi-t.csiUsual>=.005?'+':t.csi-t.csiUsual<=-.005?'−':'±')+cf.format(Math.abs(t.csi-t.csiUsual)):'—']);
+  for(const z of zrows){const tr=el('tr');z.forEach((v,i)=>tr.append(el(i?'td':'th','',v)));const c=z[3];if(/^−/.test(c)&&parseFloat(c.slice(1).replace(',','.'))>=10)tr.lastChild.className='bad';ztab.append(tr);}
+  zs.append(ztab,el('p','pulse-muted','Обычно — сумма средних того же дня недели за 4 предыдущие недели за те же дни.'));
+  // 3. Влияние на месяц
+  const ms=el('section','pr-sec'),m=r.month;ms.append(el('h3','','3. Влияние на месяц'));
+  const tiles=el('div','pc-kpis');
+  for(const [name,val,sub,bad] of [['План ответов на месяц',m.plan?num(m.plan):'нет в справочнике',m.plan?'к '+dateLabel(m.to)+': '+num(m.planToDate):'',false],['Факт с начала месяца',num(m.answers),m.completion!=null?'выполнение '+Math.round(m.completion)+'%':'',m.completion!=null&&m.completion<90],['Прогноз на конец месяца',num(m.forecast),m.plan?(m.forecast>=m.plan?'план будет выполнен':'недобор ~'+num(m.plan-m.forecast)):'',m.plan&&m.forecast<m.plan],['CSI месяца',dec(m.csi),'за '+spanLabel(m.prevFrom,m.prevTo)+': '+dec(m.csiPrev),m.csi!=null&&m.csiPrev!=null&&m.csi-m.csiPrev<=-.01]]){const k=el('div','pc-kpi');k.append(el('span','pc-kpi-name',name),el('b','',val),el('small',bad?'bad':'',sub));tiles.append(k);}
+  ms.append(tiles);
+  // 4. Паспорт сверки с мастер-системой
+  const ps=el('section','pr-sec');ps.append(el('h3','','4. Сверка с мастер-системой'),el('p','pulse-muted','Сверьте построчно. Расхождение в несколько штук — норма, CSI — до сотых. Если не сходится, вероятно, причина в выгрузке CSV.'));
+  const cols=screen?[['events','События'],['sends','Показы'],['answers','Ответы'],['csi','CSI']]:[['events','События'],['stop','Стоп-листы'],['contactPolicy','Политика'],['sends','Отправки'],['answers','Ответы'],['csi','CSI']];
+  const ptab=el('table','pulse-table pr-table pr-passport'),ph=el('tr');ph.append(el('th','','День'));for(const [,l] of cols)ph.append(el('th','',l));ptab.append(ph);
+  for(const row of r.passport){const tr=el('tr'+(row.hasRows?'':' is-none'));tr.append(el('th','',dateLabel(row.date)));
+   for(const [k] of cols){const td=el('td','',row.hasRows?(k==='csi'?dec(row.csi):nf.format(row[k])):'нет строк');const u=row.usual?.[k];
+    if(row.hasRows&&u!=null){td.append(el('small','pr-usual','обычно '+(k==='csi'?dec(u):nf.format(u))));const v=row[k];if(k==='csi'?v!=null&&v-u<=-.05:u>0&&(v-u)/u<=-.1)td.classList.add('bad');}tr.append(td);}ptab.append(tr);}
+  const pline=el('p','pulse-status');pline.setAttribute('role','status');
+  const tsv=[['День',...cols.map(c=>c[1])].join('\t'),...r.passport.map(row=>[row.date,...cols.map(([k])=>row.hasRows?(k==='csi'?(row.csi==null?'':String(row.csi).replace('.',',')):row[k]):'')].join('\t'))].join('\n');
+  const wrap=el('div','pulse-table-wrap');wrap.append(ptab);
+  ps.append(wrap,(()=>{const row=el('div','pulse-row');row.append(button('Скопировать таблицу для Excel',()=>copy(tsv,pline,'Таблица скопирована: вставьте в Excel рядом с выгрузкой из мастер-системы.'),'pulse-btn'));return row;})(),pline);
+  // 5. Подробная версия: графики неделя к неделе
+  const ds=el('section','pr-sec');ds.append(el('h3','','5. Для подробного доклада: неделя к неделе по дням'));
+  if(check?.days?.length){const g=el('div','wc-grid'),prevSpan=spanLabel(check.previous.from,check.previous.to),nowSpan=spanLabel(check.week.from,check.week.to);for(const [title,key] of [[screen?'Показы':'Отправки','sends'],['Ответы','answers']])g.append(weekCompare(check,key,title,prevSpan,nowSpan));ds.append(g);}
+  else ds.append(el('p','pulse-muted','Графики недоступны.'));
+  body.append(head,tg,zs,ms,ps,ds,el('p','pulse-muted pr-method',r.method));
+  reportDialog.replaceChildren(body,(()=>{const row=el('div','pulse-row pr-foot');row.append(button('Закрыть',()=>reportDialog.close(),'pulse-btn ghost'));return row;})());
+ }
  const checkDialog=el('dialog','pulse-dialog pulse-check-dialog');document.body.append(checkDialog);
  window.PulseCheck=(channel,id)=>openSurveyCheck(channel,id);
  function openSurveyCheck(channel,id){checkDialog.replaceChildren();const close=button('Закрыть',()=>checkDialog.close(),'pulse-btn ghost');const body=el('div');checkDialog.append(body,close);checkDialog.showModal();surveyCheck(body,channel,id);}
@@ -1071,7 +1119,7 @@ function create(main){
   const b=button(on?'★':'☆',e=>{e.stopPropagation();busy(b,status,async()=>{const r=await post({action:'focus-toggle',channel,id});b.textContent=r.favorite?'★':'☆';b.setAttribute('aria-pressed',String(r.favorite));status.textContent=r.favorite?'Опрос #'+id+' добавлен в избранное и в ваш фокус.':'Опрос #'+id+' убран из избранного.';brief=await post({action:'brief'});renderBrief();if(tab==='portfolio')renderPortfolio();});},'pulse-star');
   b.setAttribute('aria-label',(on?'Убрать из избранного':'Добавить в избранное')+' опрос #'+id);b.setAttribute('aria-pressed',String(on));b.title=on?'В избранном и в фокусе':'Добавить в избранное';return b;
  }
- const isDecision=p=>p.kind==='urgent'||p.kind==='shift'||p.kind==='fresh'||(p.kind==='month'&&p.monthSeverity==='problem');
+ const isDecision=p=>p.kind==='urgent'||p.kind==='shift'||p.kind==='fresh'||p.kind==='today'||Boolean(p.today?.length)||(p.kind==='month'&&p.monthSeverity==='problem');
  const decisionProblems=()=>(brief.problems||[]).filter(p=>p.inFocus&&!p.lowVolume&&isDecision(p));
  // Сигналы недели — ранние, неподтверждённые изменения: отдельный блок «На контроле», а не «Требует решения».
  const watchProblems=()=>(brief.problems||[]).filter(p=>p.inFocus&&!p.lowVolume&&p.kind!=='growth'&&!isDecision(p));
@@ -1083,6 +1131,7 @@ function create(main){
  function problemType(p){
   const sh=shiftsOf(p),main=sh[0];
   if(p.kind==='month')return p.line.startsWith('Ответы')?'меньше ответов, чем месяц назад':'меньше отправок, чем месяц назад';
+  if(p.kind==='today')return 'отклонение дня у топ-опроса';
   if(p.kind==='fresh')return 'резко упали '+({sends:'отправки',events:'события',answers:'ответы'}[p.early?.[0]?.metric]||'ответы')+' за последние дни';
   if(p.kind==='early')return 'ранний сигнал: '+({sends:'отправки',events:'события',answers:'ответы'}[p.early?.[0]?.metric]||'ответы')+' ниже обычного';
   if(sh.some(x=>x.direction==='down'&&x.before>0&&x.after<=x.before*.05))return sh.some(x=>x.metric==='sends'&&x.after<=x.before*.05)?'остановились отправки':'пропали ответы';
@@ -1193,10 +1242,11 @@ function create(main){
    const [prevW,curW]=p.month.windows||[],key=p.month.sends[0]>=1000||!p.month.answers[0]?'sends':'answers',[before,now]=p.month[key],expected=p.month.expected?.[key],ch=pctOf(now,expected||before);
    if(ch!=null){const m=el('span','pp-metric pp-metric-month');m.title='С начала месяца '+(curW?spanLabel(curW[0],curW[1]):'')+' к тем же дням прошлого месяца '+(prevW?spanLabel(prevW[0],prevW[1]):'');
     m.append(el('span','pp-metric-name',(key==='sends'?'Отправки':'Ответы')+' месяц к месяцу'),el('strong',ch<=-15?'bad':ch>=15?'good':'',(ch>0?'+':ch<0?'−':'')+df.format(Math.abs(ch))+'%'),el('small','',bigNum(before)+' → '+bigNum(now)+(prevW&&curW?' · '+spanLabel(curW[0],curW[1])+' к '+spanLabel(prevW[0],prevW[1]):'')+(expected?' · ожидалось '+bigNum(expected)+' с поправкой на дни недели':'')));metrics.append(m);}}
-  const labels=sh.map(x=>x.label+' '),other=String(p.line||'').split(' · ').filter(t=>t&&!labels.some(l=>t.startsWith(l))&&!(p.kind==='month'&&metrics.querySelector('.pp-metric-month')));
+  const labels=sh.map(x=>x.label+' '),other=String(p.line||'').split(' · ').filter(t=>t&&!labels.some(l=>t.startsWith(l))&&!(p.kind==='month'&&metrics.querySelector('.pp-metric-month'))&&!(p.today||[]).includes(t));
   if(metrics.childElementCount)main.append(metrics);
   if(other.length)main.append(el('p','pp-signal',other.join(' · ')));
   if(p.hint){const h=el('p','pp-hint');h.append(el('span','pp-hint-label','Гипотеза'),document.createTextNode(p.hint));main.append(h);}
+  if(p.today?.length){const t=el('p','pt-today');t.append(el('b','','Разобрать сегодня'),document.createTextNode(p.today.join(' · ')));main.insertBefore(t,main.children[1]||null);}
   const mini=miniCalendar(p);if(mini)main.append(mini);
   const spark=sh[0]?sparkline(sh[0]):null,side=el('div','pp-side');if(spark){side.append(spark,el('small','pp-spark-label',sh[0].label+' · 6 недель'));}
   const body=el('div','pp-body');body.append(main,side);
@@ -1215,6 +1265,7 @@ function create(main){
   const actions=el('div','pp-actions');
   actions.append(toggle,button('Записать вывод',()=>openNote({surveyId:p.id,channel:p.channel,metric:p.metrics[0]||'other',direction:'down',date:p.since,products:p.products,title:p.title}),'pulse-btn ghost'),
    button('Что если…',()=>{select('whatif');whatifPrefill({id:p.id,channel:p.channel});},'pulse-btn ghost'));
+  if(p.kind!=='growth')actions.insertBefore(button('Черновик доклада',()=>openReport(p),'pulse-btn pr-open'),actions.children[1]);
   if(p.rule&&p.kind!=='growth')actions.append(verdictControl(p));
   card.append(body,actions,more);return card;
  }

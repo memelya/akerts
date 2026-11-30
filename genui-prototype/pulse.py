@@ -18,7 +18,7 @@ from pathlib import Path
 
 from metric_registry import POLICY
 
-VERSION = '9'
+VERSION = '10'
 WINDOW_DAYS = 56
 MIN_SIDE = 7
 LOOSEST = 0.6   # кандидаты сдвигов ищутся при самом мягком пороге; отбор по чувствительности — в apply_sensitivity
@@ -2211,6 +2211,7 @@ class Pulse:
                                    'prevDaily': {'sends': defaultdict(float), 'answers': defaultdict(float)}})
         channel_type = {c: {'sends': defaultdict(float), 'answers': defaultdict(float)} for c in CHANNELS}
         cur_daily = defaultdict(lambda: defaultdict(lambda: [0, 0]))   # (channel, id) -> date -> [отправки, ответы] текущего месяца
+        recent = defaultdict(lambda: defaultdict(lambda: dict.fromkeys(('events', 'sends', 'answers', 'csiWeight', 'csiSample'), 0)))
         spans = {'week': week, 'prevWeek': prev_week, 'mtd': windows['cur'], 'prevMtd': windows['prev']}
         for row in rows:
             channel = row['channel']
@@ -2220,6 +2221,9 @@ class Pulse:
             key = (channel, row['survey_id'])
             if day >= prev_week[0]:
                 channels[channel]['surveys'].add(row['survey_id'])
+                cell = recent[key][day]
+                for f in cell:
+                    cell[f] += row.get(f) or 0
             for name, (a, b) in spans.items():
                 if a <= day <= b:
                     bucket = channels[channel][name]
@@ -2266,7 +2270,118 @@ class Pulse:
                               'answers': [round((cells.get(d.isoformat()) or (0, 0))[1]) for d in dates]}
         meta = {'month': month_start.isoformat()[:7], 'first': month_start.weekday(), 'length': length, 'through': end.isoformat(),
                 'blank': ''.join('f' if d > end else 'n' for d in dates)}
-        return overview, {'windows': label, 'surveys': month, 'calendars': calendars, 'calendarMonth': meta}
+        top = {(s['meta']['channel'], s['event']['id']) for s in surveys if s['event'].get('isTop') and s['meta']['channel'] == 'communication'}
+        today = {key: reasons for key in top if (reasons := today_reasons(recent.get(key, {}), end))}
+        return overview, {'windows': label, 'surveys': month, 'calendars': calendars, 'calendarMonth': meta, 'today': today}
+
+    def report_draft(self, request):
+        """Черновик доклада по проблеме: паспорт сверки по дням (для мастер-системы), этап воронки и зона ответственности,
+        влияние на месяц к плану из справочника, текст для Телеграма. Причину и отправку решает пользователь."""
+        state, revision = self.snapshot()
+        channel, ident = request.get('channel') or 'communication', request.get('id')
+        if channel not in CHANNELS or type(ident) is not int:
+            raise ValueError('Укажите канал и номер опроса.')
+        selected = self.surveys(state, channel, ident)
+        if not selected:
+            raise ValueError('Опрос #' + str(ident) + ' не найден.')
+        meta = selected[0]['meta']
+        keys = [(channel, ident)]
+        latest = self.last_day(revision, keys)
+        if not latest:
+            raise ValueError('Для опроса нет дневных строк.')
+        end = dt.date.fromisoformat(latest)
+        since = request.get('since')
+        start = dt.date.fromisoformat(since) if isinstance(since, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', since) else end - dt.timedelta(days=6)
+        start = max(min(start, end), end - dt.timedelta(days=13))
+        windows = month_windows(end)
+        first = min(start - dt.timedelta(days=28), windows['prev'][0])
+        rows = self.daily(revision, keys, first.isoformat(), latest)
+        fields = ('events', 'stop', 'contactPolicy', 'sends', 'answers', 'csiWeight', 'csiSample')
+        by_day = defaultdict(lambda: dict.fromkeys(fields, 0))
+        for row in rows:
+            cell = by_day[dt.date.fromisoformat(row['date'])]
+            for f in fields:
+                cell[f] += row.get(f) or 0
+        def usual(day):
+            same = [by_day[day - dt.timedelta(days=7 * w)] for w in range(1, 5) if (day - dt.timedelta(days=7 * w)) in by_day]
+            return {f: sum(x[f] for x in same) / len(same) for f in fields} if same else None
+        passport, base_tot, cur_tot = [], dict.fromkeys(fields, 0.0), dict.fromkeys(fields, 0.0)
+        day = start
+        while day <= end:
+            cell, norm = by_day.get(day), usual(day)
+            row = {'date': day.isoformat(), 'hasRows': cell is not None}
+            for f in fields:
+                row[f] = (cell or {}).get(f, 0)
+                if norm:
+                    cur_tot[f] += row[f]
+                    base_tot[f] += norm[f]
+            row['csi'] = round(row['csiWeight'] / row['csiSample'], 2) if row['csiSample'] else None
+            row['usual'] = {f: round(norm[f]) for f in ('events', 'stop', 'contactPolicy', 'sends', 'answers')} if norm else None
+            if norm and norm['csiSample']:
+                row['usual']['csi'] = round(norm['csiWeight'] / norm['csiSample'], 2)
+            passport.append(row)
+            day += dt.timedelta(days=1)
+        rel = lambda f: (cur_tot[f] - base_tot[f]) / base_tot[f] * 100 if base_tot[f] else None
+        share = lambda tot, f: tot[f] / tot['events'] * 100 if tot['events'] else None
+        stage = {'events': rel('events'), 'sends': rel('sends'), 'answers': rel('answers'),
+                 'stopShare': [share(base_tot, 'stop'), share(cur_tot, 'stop')], 'policyShare': [share(base_tot, 'contactPolicy'), share(cur_tot, 'contactPolicy')]}
+        grow = lambda pair: pair[0] is not None and pair[1] is not None and pair[1] - pair[0] >= 3
+        # Дерево диагностики пользователя: события → система событий; отсечки или отправки при нормальных событиях →
+        # платформа опросов; ответы при нормальных отправках → сохранение ответов или открытие ссылок.
+        if stage['events'] is not None and stage['events'] <= -10:
+            zone, step = 'Внешняя система событий', 'События'
+        elif channel == 'communication' and (grow(stage['stopShare']) or grow(stage['policyShare'])):
+            zone, step = 'Платформа опросов', 'Стоп-листы / политика контактов'
+        elif stage['sends'] is not None and stage['sends'] <= -10:
+            zone, step = 'Платформа опросов', 'Отправки' if channel == 'communication' else 'Показы'
+        elif stage['answers'] is not None and stage['answers'] <= -10:
+            zone, step = 'Сохранение ответов или открытие ссылок', 'Ответы'
+        else:
+            zone, step = 'Не локализовано: все этапы в пределах ±10% от обычного', None
+        # Влияние на месяц: план ответов из справочника, факт с начала месяца, прогноз на конец месяца.
+        month_start, month_len = windows['cur'][0], calendar.monthrange(end.year, end.month)[1]
+        elapsed = (end - month_start).days + 1
+        mtd = {f: sum(c[f] for d, c in by_day.items() if month_start <= d <= end) for f in fields}
+        prev_mtd = {f: sum(c[f] for d, c in by_day.items() if windows['prev'][0] <= d <= windows['prev'][1]) for f in fields}
+        plan = meta.get('plan')
+        forecast = mtd['answers'] / elapsed * month_len if elapsed else None
+        month = {'from': month_start.isoformat(), 'to': end.isoformat(), 'answers': mtd['answers'], 'plan': plan,
+                 'planToDate': plan * elapsed / month_len if plan else None,
+                 'completion': mtd['answers'] / (plan * elapsed / month_len) * 100 if plan else None,
+                 'forecast': round(forecast) if forecast is not None else None,
+                 'csi': round(mtd['csiWeight'] / mtd['csiSample'], 2) if mtd['csiSample'] else None,
+                 'csiPrev': round(prev_mtd['csiWeight'] / prev_mtd['csiSample'], 2) if prev_mtd['csiSample'] else None,
+                 'prevFrom': windows['prev'][0].isoformat(), 'prevTo': windows['prev'][1].isoformat()}
+        cur_csi = cur_tot['csiWeight'] / cur_tot['csiSample'] if cur_tot['csiSample'] else None
+        base_csi = base_tot['csiWeight'] / base_tot['csiSample'] if base_tot['csiSample'] else None
+        num = lambda v: '{:,.0f}'.format(v).replace(',', '\u00a0')
+        dec = lambda v: '{:.2f}'.format(v).replace('.', ',')
+        span = span_label(start.isoformat(), end.isoformat())
+        parts = []
+        moved = [(label, rel(f)) for f, label in (('events', 'событий'), ('sends', 'отправок' if channel == 'communication' else 'показов'), ('answers', 'ответов'))
+                 if rel(f) is not None and abs(rel(f)) >= 10]
+        if moved:
+            parts.append(span + ': ' + ', '.join(label + ' ' + ('на ' + short_pct(r).lstrip('+−') + (' меньше' if r < 0 else ' больше')) for label, r in moved)
+                         + ' обычного (' + num(cur_tot['answers']) + ' ' + plural(round(cur_tot['answers']), 'ответ', 'ответа', 'ответов') + ' вместо ~' + compact(base_tot['answers']) + ')')
+        else:
+            parts.append(span + ': все этапы в пределах ±10% от обычного')
+        if cur_tot['sends'] and base_tot['sends']:
+            parts.append('конверсия ' + ('{:.1f}'.format(base_tot['answers'] / base_tot['sends'] * 100)).replace('.', ',') + '% → '
+                         + ('{:.1f}'.format(cur_tot['answers'] / cur_tot['sends'] * 100)).replace('.', ',') + '%')
+        month_text = 'С начала месяца ' + num(mtd['answers']) + ' ' + plural(round(mtd['answers']), 'ответ', 'ответа', 'ответов') + (
+            ' при плане ' + num(plan) + ' на месяц (к этой дате ' + num(month['planToDate']) + ', выполнение ' + str(round(month['completion'])) + '%, прогноз на конец месяца ~'
+            + compact(forecast) + ')' if plan else ' (плана в справочнике нет)')
+        csi_text = ('CSI ' + dec(base_csi) + ' → ' + dec(cur_csi) + (' без изменений' if abs(cur_csi - base_csi) < .01 else '')) if cur_csi is not None and base_csi is not None else 'CSI: нет оценок'
+        severe = any(r <= -30 for _, r in moved) or any(row['hasRows'] and row['usual'] and row['usual'].get(f) and not row[f]
+                                                       for row in passport for f in ('events', 'sends', 'answers'))
+        telegram = (('🛑 ' if severe else '⚠️ ') + '#' + str(ident) + ' «' + meta['name'] + '» (' + CHANNEL_LABELS[channel] + '): ' + '; '.join(parts) + '. '
+                    + month_text + '. ' + csi_text + '. Вероятная зона: ' + zone.lower() + '. Причина: [ваш вывод].')
+        return {'channel': channel, 'channelLabel': CHANNEL_LABELS[channel], 'id': ident, 'name': meta['name'], 'top': bool(selected[0]['event'].get('isTop')),
+                'from': start.isoformat(), 'to': end.isoformat(), 'passport': passport, 'stage': stage, 'zone': zone, 'step': step,
+                'totals': {'current': cur_tot, 'usual': base_tot, 'csi': cur_csi, 'csiUsual': base_csi}, 'month': month, 'telegram': telegram,
+                'method': 'Обычно — среднее того же дня недели за 4 предыдущие недели. Зона: события −10% и больше → внешняя система событий; '
+                          'доля стоп-листов или политики +3 п.п. и больше, или отправки −10% при нормальных событиях → платформа опросов; '
+                          'ответы −10% при нормальных отправках → сохранение ответов или открытие ссылок. План — из справочника опросов.'}
 
     def survey_check(self, request):
         """Проверки одного опроса за последние две недели (неделя = 7 дней по последнюю дату выгрузки).
@@ -3027,6 +3142,8 @@ class Pulse:
             return self.portfolio(request)
         if action == 'journal-add':
             return self.journal_add(request)
+        if action == 'report-draft':
+            return self.report_draft(request)
         if action == 'event-add':
             return self.event_add(request)
         if action == 'event-impact':
@@ -3733,6 +3850,31 @@ def month_severity_of(drops):
     return 'problem' if rel <= MONTH_RULE['problem'] and (z is None or z <= -2.5) else 'attention'
 
 
+TODAY_RULE = {'day_drop': -10, 'csi_drop': -0.01}
+
+
+def today_reasons(days, end):
+    """«Разобрать сегодня» для топ-опросов пуш + СМС: показатель стал 0, падение больше 10% к тому же дню
+    прошлой недели, CSI недели ниже прошлой на 0,01 и больше. Возвращает список причин человеческим языком."""
+    reasons = []
+    cur, prev = days.get(end), days.get(end - dt.timedelta(days=7))
+    if prev:
+        for f, label in (('events', 'события'), ('sends', 'отправки'), ('answers', 'ответы')):
+            a, b = prev[f], (cur or {}).get(f, 0)
+            if a > 0 and b == 0:
+                reasons.append(label + ' = 0 за ' + human_date(end.isoformat()))
+            elif a > 0 and (b - a) / a * 100 < TODAY_RULE['day_drop']:
+                reasons.append(label + ' ' + short_pct((b - a) / a * 100) + ' за ' + human_date(end.isoformat()) + ' к ' + human_date((end - dt.timedelta(days=7)).isoformat()))
+    week = [days.get(end - dt.timedelta(days=i)) for i in range(7)]
+    before = [days.get(end - dt.timedelta(days=i)) for i in range(7, 14)]
+    n1, n0 = sum(d['csiSample'] for d in week if d), sum(d['csiSample'] for d in before if d)
+    if n1 and n0:
+        c1, c0 = sum(d['csiWeight'] for d in week if d) / n1, sum(d['csiWeight'] for d in before if d) / n0
+        if c1 - c0 <= TODAY_RULE['csi_drop'] + 1e-9:
+            reasons.append('CSI недели ' + ('{:.2f}'.format(c0)).replace('.', ',') + ' → ' + ('{:.2f}'.format(c1)).replace('.', ','))
+    return reasons
+
+
 def day_state(has_rows, sends, answers, future=False):
     """Состояние дня для календарей: f — ещё не наступил, n — нет строк, q — строки без отправок, s — отправки без ответов, o — всё есть."""
     return 'f' if future else 'n' if not has_rows else 'q' if not sends else 's' if not answers else 'o'
@@ -3798,7 +3940,7 @@ def month_rule(prev, cur, days, expected=None, z=None):
     return dict(base, status=month_severity_of(drops), fact=fact)
 
 
-RULE_LABELS = {'urgent': 'Срочно: нет отправок с начала месяца', 'shift:sends': 'Устойчивый сдвиг · отправки', 'shift:answers': 'Устойчивый сдвиг · ответы',
+RULE_LABELS = {'urgent': 'Срочно: нет отправок с начала месяца', 'today': 'Разобрать сегодня: топ-опрос, отклонение дня', 'shift:sends': 'Устойчивый сдвиг · отправки', 'shift:answers': 'Устойчивый сдвиг · ответы',
                'shift:csi': 'Устойчивый сдвиг · CSI', 'month:sends': 'Месяц к месяцу · отправки', 'month:answers': 'Месяц к месяцу · ответы',
                'fresh:answers': 'Свежее падение · ответы', 'fresh:sends': 'Свежее падение · отправки', 'fresh:events': 'Свежее падение · события',
                'early:answers': 'Ранний сигнал CUSUM · ответы', 'early:sends': 'Ранний сигнал CUSUM · отправки', 'early:events': 'Ранний сигнал CUSUM · события',
@@ -3809,6 +3951,8 @@ def rule_key(kind, main, month_severity, group, drops, cusum):
     """Какое правило подняло проблему — для оценки точности правил по отзывам «Верно / Ложная тревога»."""
     if kind == 'urgent':
         return 'urgent'
+    if kind == 'today':
+        return 'today'
     if kind == 'shift' and main:
         return 'shift:' + main['metric']
     if kind == 'month' and drops:
@@ -3823,7 +3967,8 @@ def rule_key(kind, main, month_severity, group, drops, cusum):
 
 def is_decision(problem):
     """«Требует решения»: срочно, устойчивый сдвиг или сильное падение месяца к месяцу. Остальное — «на контроле»."""
-    return problem['kind'] in ('urgent', 'shift', 'fresh') or (problem['kind'] == 'month' and problem.get('monthSeverity') == 'problem')
+    return problem['kind'] in ('urgent', 'shift', 'fresh', 'today') or bool(problem.get('today')) \
+        or (problem['kind'] == 'month' and problem.get('monthSeverity') == 'problem')
 
 
 def finish_overview(overview, problems):
@@ -3859,6 +4004,11 @@ def build_problems(shifts, signals, focus, favorites, month=None, catalog=None, 
             by_key[key] = {'shifts': [], 'signals': [], 'name': items[0]['name'], 'products': items[0].get('products', []), 'avgAnswers': None}
     month = month or {}
     month_surveys, month_windows_ = month.get('surveys', {}), month.get('windows', {})
+    today_map = month.get('today') or {}
+    for key in today_map:
+        if key not in by_key and catalog and key in catalog:
+            meta = catalog[key]['meta']
+            by_key[key] = {'shifts': [], 'signals': [], 'name': meta['name'], 'products': meta.get('products', []), 'avgAnswers': None}
     for key, item in month_surveys.items():
         if key not in by_key and month_drops(item) and catalog and key in catalog:
             meta = catalog[key]['meta']
@@ -3930,10 +4080,14 @@ def build_problems(shifts, signals, focus, favorites, month=None, catalog=None, 
                     + ' при ожидаемых ' + compact(first['expected']) + ' (' + short_pct(first['relative'] or 0) + ')')
             since = first['start']
             hint = 'Накопленное отклонение вниз: ' + first['label'].lower() + ' несколько дней подряд ниже обычного для своего дня недели. Проверьте, не начался ли сдвиг.'
+        today = today_map.get((channel, ident))
         if not kind and group['signals']:
             score, kind = 40, 'weekly'
             line = group['signals'][0]['reasons'][0]
             hint = 'Свежее изменение за неделю: посмотрите динамику по дням.'
+        if not kind and today:
+            score, kind, line, since = 70, 'today', today[0], None
+            hint = 'Топ-опрос: отклонение за последний день по правилу «разобрать сегодня».'
         if not kind and not group['shifts']:
             continue
         if not kind:
@@ -3945,15 +4099,15 @@ def build_problems(shifts, signals, focus, favorites, month=None, catalog=None, 
         low = avg is not None and avg < MIN_FOCUS_ANSWERS and kind != 'urgent'
         output.append({'key': 'problem:' + channel + ':' + str(ident), 'channel': channel, 'channelLabel': CHANNEL_LABELS[channel], 'id': ident,
                        'name': group['name'], 'title': '#' + str(ident) + ' · ' + group['name'], 'products': group['products'],
-                       'kind': kind, 'kindLabel': {'urgent': 'срочно', 'shift': 'устойчивый сдвиг', 'fresh': 'свежее падение', 'weekly': 'изменение недели', 'month': 'месяц к месяцу', 'early': 'ранний сигнал', 'growth': 'рост'}[kind],
+                       'kind': kind, 'kindLabel': {'urgent': 'срочно', 'shift': 'устойчивый сдвиг', 'fresh': 'свежее падение', 'today': 'разобрать сегодня', 'weekly': 'изменение недели', 'month': 'месяц к месяцу', 'early': 'ранний сигнал', 'growth': 'рост'}[kind],
                        'rule': rule_key(kind, main, month_severity, group, drops, cusum), 'early': cusum[:2] if cusum else None,
-                       'rootCause': root,
+                       'rootCause': root, 'today': today,
                        'calendar': (month.get('calendars') or {}).get((channel, ident)),
                        'month': dict(mtd, windows=[month_windows_.get('prevMtd'), month_windows_.get('mtd')]) if mtd else None, 'monthSeverity': month_severity,
                        'score': round(score, 1), 'line': line, 'since': since, 'hint': hint,
                        'inFocus': (channel, ident) in focus, 'favorite': (channel, ident) in favorites, 'lowVolume': low,
                        'avgAnswers': avg, 'shiftKeys': [s['key'] for s in group['shifts']], 'metrics': sorted({s['metric'] for s in group['shifts']})})
-    output.sort(key=lambda p: (-p['score'], p['id']))
+    output.sort(key=lambda p: (not p.get('today'), -p['score'], p['id']))   # «разобрать сегодня» — первыми
     return output
 
 
