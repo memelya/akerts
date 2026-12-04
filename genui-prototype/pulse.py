@@ -2468,7 +2468,7 @@ class Pulse:
         ids = [int(x) for x in re.findall(r'(?<!\d)(\d{2,7})(?!\d)', text)]
         channel = 'success_screen' if re.search(r'экран|success', lower) else 'communication' if re.search(r'пуш|смс|sms|push', lower) else None
         known = {(s['meta']['channel'], s['event']['id']): s['meta']['name'] for s in state['surveys']}
-        survey, missing, options = None, [], []
+        survey, missing, options, by_name = None, [], [], False
         for ident in ids:
             channels = [c for c in CHANNELS if (c, ident) in known]
             if channels:
@@ -2480,6 +2480,15 @@ class Pulse:
                     options = [{'channel': c, 'id': ident, 'label': '#' + str(ident) + ' · ' + known[(c, ident)] + ' · ' + CHANNEL_LABELS[c]} for c in channels]
                     missing.append('channel')
                 break
+        # По названию: «общебанковский CSI», «вклады» — если номер не указан.
+        if not survey and 'channel' not in missing and not ids:
+            stems = lambda value: {w[:5] for w in re.findall(r'[а-яa-z]{4,}', value.casefold().replace('ё', 'е'))} - {'покаж', 'недел', 'месяц', 'кварт', 'кажды', 'опрос', 'данны', 'дням', 'пожал', 'показ', 'посмо'}
+            asked = stems(text)
+            hits = [(c, i) for (c, i), n in known.items() if asked and asked & stems(n) and (not channel or c == channel)]
+            if len(hits) == 1:
+                survey, channel, by_name = hits[0], hits[0][0], True
+            elif 1 < len(hits) <= 8:
+                options = [{'channel': c, 'id': i, 'label': '#' + str(i) + ' · ' + known[(c, i)] + ' · ' + CHANNEL_LABELS[c]} for c, i in hits]
         if not survey and 'channel' not in missing:
             missing.append('survey')
         grain = 'day' if re.search(r'по\s*дн|дням|ежеднев', lower) else 'week' if re.search(r'недел', lower) else None
@@ -2487,9 +2496,13 @@ class Pulse:
         match = re.search(r'(\d{1,2})\s*недел', lower)
         if match:
             weeks = max(2, min(13, int(match.group(1))))
-        elif re.search(r'квартал|3\s*мес', lower):
+        elif re.search(r'квартал', lower):
             weeks = 13
-        elif re.search(r'месяц', lower):
+        elif re.search(r'полтор[аы]?\s*месяц', lower):
+            weeks = 6
+        elif re.search(r'(\d{1,2})\s*месяц', lower):
+            weeks = max(2, min(13, round(int(re.search(r'(\d{1,2})\s*месяц', lower).group(1)) * 4.35)))
+        elif re.search(r'(?<![а-я])месяц', lower):
             weeks = 5
         if not grain:
             missing.append('grain')
@@ -2497,8 +2510,76 @@ class Pulse:
             missing.append('weeks')
         understood = {'channel': survey[0] if survey else channel, 'id': survey[1] if survey else None,
                       'name': known.get(survey) if survey else None, 'grain': grain, 'weeks': weeks}
+        source, clarify, model_error = 'правила', None, None
+        # GigaCode разбирает свободную формулировку: синонимы, названия опросов, «последние полтора месяца».
+        # Модель только выбирает параметры из разрешённых значений; числа CSI считает платформа.
+        if request.get('useModel', True) and self.model_ready():
+            try:
+                parsed = self.csi_parse_model(text, state, known)
+                source = 'GigaCode CLI'
+                clarify = parsed.get('clarify')
+                if clarify and by_name and parsed.get('id') is None:
+                    # Правила нашли опрос только по похожему названию, а модель видит несколько вариантов — переспрашиваем.
+                    understood.update(id=None, name=None)
+                for key in ('channel', 'id', 'grain', 'weeks'):
+                    # Явно распознанное правилами (номер опроса, «по неделям», «за 8 недель») важнее догадки модели.
+                    if understood[key] is None and parsed.get(key) is not None:
+                        understood[key] = parsed[key]
+                if understood['id'] is not None and understood['channel']:
+                    understood['name'] = known.get((understood['channel'], understood['id']))
+                    options = [] if understood['name'] else options
+            except Exception as error:   # модель недоступна или ответила не по формату — остаёмся на правилах
+                model_error = str(error)[:200]
+        missing = [k for k, field in (('survey', 'id'), ('grain', 'grain'), ('weeks', 'weeks')) if understood[field] is None]
+        if understood['id'] is not None and not understood['channel']:
+            missing.append('channel')
+        if options and understood['id'] is None:
+            missing = ['channel' if all(o['id'] == options[0]['id'] for o in options) else 'survey'] + [m for m in missing if m not in ('survey', 'channel')]
         return {'text': text, 'understood': understood, 'missing': missing, 'options': options,
-                'defaults': {'grain': 'week', 'weeks': 8}}
+                'defaults': {'grain': 'week', 'weeks': 8}, 'source': source, 'clarify': clarify, 'modelError': model_error}
+
+    def csi_parse_model(self, text, state, known):
+        """Разбор запроса GigaCode: возвращает только проверенные параметры (опрос из справочника, канал, разбивка, период)
+        и уточняющий вопрос, если запрос неоднозначен."""
+        stems = lambda value: {w[:5] for w in re.findall(r'[а-яa-z]{4,}', value.casefold().replace('ё', 'е'))}
+        asked, numbers = stems(text), {int(n) for n in re.findall(r'\d{2,7}', text)}
+        surveys = [{'id': s['event']['id'], 'name': s['meta']['name'], 'channel': s['meta']['channel'], 'top': bool(s['event'].get('isTop'))}
+                   for s in state['surveys'] if s['event']['id'] in numbers or asked & stems(s['meta']['name'])]
+        if len(surveys) < 60:   # «главный опрос», «топовый» — модель выбирает среди топ-опросов
+            surveys += [{'id': s['event']['id'], 'name': s['meta']['name'], 'channel': s['meta']['channel'], 'top': True}
+                        for s in state['surveys'] if s['event'].get('isTop') and s['event']['id'] not in {x['id'] for x in surveys}][:60 - len(surveys)]
+        result = self.call_model('pulse-csi-parse',
+            'Разбери запрос аналитика о CSI опроса. Верни один JSON {"id":int|null,"channel":"communication"|"success_screen"|null,'
+            '"grain":"day"|"week"|null,"weeks":int|null,"clarify":"короткий вопрос на русском"|null}. '
+            'id — только из surveys (сопоставь по номеру или названию; «главный», «общебанковский» — по названию); channel: communication — пуш и СМС, '
+            'success_screen — экраны успеха. grain: day — по дням, week — по неделям. weeks — длина периода в неделях от 2 до 13 '
+            '(месяц ≈ 5, квартал — 13, полтора месяца ≈ 6). Если параметр не следует из запроса — null, не угадывай. '
+            'clarify — вопрос, если запрос неоднозначен (например, подходят несколько опросов), иначе null. Ничего не вычисляй.',
+            {'userQuery': text, 'surveys': surveys}, text)
+        if not isinstance(result, dict):
+            raise ValueError('Ответ модели не соответствует формату.')
+        allowed = {(s['channel'], s['id']) for s in surveys}
+        out = {'id': None, 'channel': None, 'grain': None, 'weeks': None, 'clarify': None}
+        ident, channel = result.get('id'), result.get('channel')
+        if type(ident) is int:
+            matches = [c for c, i in allowed if i == ident]
+            if channel in CHANNELS and (channel, ident) in allowed:
+                out['id'], out['channel'] = ident, channel
+            elif len(matches) == 1:
+                out['id'], out['channel'] = ident, matches[0]
+            elif not matches:
+                raise ValueError('Модель выбрала опрос, которого нет в справочнике.')
+            else:
+                out['id'] = ident
+        elif channel in CHANNELS:
+            out['channel'] = channel
+        if result.get('grain') in ('day', 'week'):
+            out['grain'] = result['grain']
+        if type(result.get('weeks')) is int and 2 <= result['weeks'] <= 13:
+            out['weeks'] = result['weeks']
+        if isinstance(result.get('clarify'), str) and result['clarify'].strip():
+            out['clarify'] = result['clarify'].strip()[:200]
+        return out
 
     def csi_explore(self, request):
         """Исследование CSI по шагам пользователя: CSI по дням/неделям с числом оценок → изменился ли поток опроса

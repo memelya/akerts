@@ -1072,13 +1072,15 @@ function create(main){
   const form=el('form','pulse-ask'),q=el('input');q.type='text';q.placeholder='Например: CSI 1007 по неделям за 8 недель';q.setAttribute('aria-label','Запрос по CSI');q.value=prefill||'';
   const go=button('Разобрать запрос');go.type='submit';form.append(q,go);
   const line=el('p','pulse-status');line.setAttribute('role','status');const confirmHost=el('div'),out=el('div','ex-out');
-  form.onsubmit=e=>{e.preventDefault();if(!q.value.trim()){line.textContent='Введите запрос.';return;}busy(go,line,async()=>{const r=await post({action:'csi-parse',text:q.value});line.textContent='';out.replaceChildren();renderConfirm(confirmHost,r,out,line);});};
+  form.onsubmit=e=>{e.preventDefault();if(!q.value.trim()){line.textContent='Введите запрос.';return;}busy(go,line,async()=>{line.textContent=ai()?'Разбираем запрос через GigaCode…':'Разбираем запрос…';const r=await post({action:'csi-parse',text:q.value});line.textContent='';out.replaceChildren();renderConfirm(confirmHost,r,out,line);});};
   host.append(form,line,confirmHost,out);if(prefill)form.requestSubmit();
  }
  // «Поняла так»: недостающее выделено и не выбрано заранее — строить можно только после выбора.
  function renderConfirm(host,r,out,line){
   host.replaceChildren();const u={...r.understood},card=el('section','pulse-card ex-confirm');
   card.append(el('h3','',r.missing.length?'Уточните, пожалуйста':'Поняла так'));
+  if(r.clarify)card.append(el('p','ex-clarify',r.clarify));
+  card.append(el('p','ex-source','Запрос разобран: '+(r.source||'правила')+(r.modelError?' · GigaCode не ответил, использованы правила: '+r.modelError:'')));
   const grid=el('div','ex-fields');
   const field=(label,control,missing)=>{const f=el('label','ex-field'+(missing?' is-missing':''));f.append(el('span','',label+(missing?' · уточните':'')),control);grid.append(f);return f;};
   const survey=el('input');survey.type='number';survey.min='1';survey.value=u.id??'';survey.placeholder='номер';
