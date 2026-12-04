@@ -122,13 +122,14 @@ function create(main){
  const meta=el('p','pulse-muted'),status=el('p','pulse-status');status.setAttribute('role','status');
  const refresh=button('Пересчитать',()=>load(true),'pulse-btn ghost');
  const tabs=el('div','pulse-tabs');tabs.setAttribute('role','tablist');
- const panels={brief:el('div','pulse-panel'),canvas:el('div','pulse-panel'),portfolio:el('div','pulse-panel'),compare:el('div','pulse-panel'),skills:el('div','pulse-panel'),effect:el('div','pulse-panel'),whatif:el('div','pulse-panel'),memory:el('div','pulse-panel'),meeting:el('div','pulse-panel')};
- const tabNames={brief:'Брифинг',canvas:'Холсты',portfolio:'Портфель групп',compare:'Сравнение',whatif:'Что если',skills:'Скилы',memory:'Память',meeting:'Встреча в один клик',effect:'Эффект'};
+ const panels={brief:el('div','pulse-panel'),explore:el('div','pulse-panel'),canvas:el('div','pulse-panel'),portfolio:el('div','pulse-panel'),compare:el('div','pulse-panel'),skills:el('div','pulse-panel'),effect:el('div','pulse-panel'),whatif:el('div','pulse-panel'),memory:el('div','pulse-panel'),meeting:el('div','pulse-panel')};
+ const tabNames={brief:'Брифинг',explore:'Исследование CSI',canvas:'Холсты',portfolio:'Портфель групп',compare:'Сравнение',whatif:'Что если',skills:'Скилы',memory:'Память',meeting:'Встреча в один клик',effect:'Эффект'};
  for(const [key,name] of Object.entries(tabNames)){const t=button(name,()=>select(key),'pulse-tab');t.setAttribute('role','tab');t.dataset.tab=key;tabs.append(t);}
  const showButton=button('Режим показа',()=>showMode(),'pulse-btn accent'),mailButton=button('Бриф письмом',e=>busy(e.target,status,async()=>{select('meeting');await renderMeetingForm();panels.meeting.querySelector('.pulse-btn.accent')?.click();status.textContent='Черновик собран. Выгрузите его кнопкой «Письмо (.eml)» или «Скачать PPTX».';}),'pulse-btn ghost'),demoReset=button('Сбросить демо',e=>{if(!confirm('Вернуть демо в исходное состояние? Заметки и резюме демо будут очищены.'))return;busy(e.target,status,async()=>{brief=await post({action:'demo-reset'});panels.compare.replaceChildren();panels.whatif.replaceChildren();panels.meeting.replaceChildren();renderBrief();status.textContent='Демо возвращено в исходное состояние.';});},'pulse-btn ghost'),demoBadge=el('span','pulse-tag warn','ДЕМО-ДАННЫЕ');demoReset.hidden=demoBadge.hidden=true;
  const headText=el('div'),tools=el('div','pulse-row pulse-tools');headText.append(title,meta);tools.append(demoBadge,showButton,mailButton,refresh,demoReset);header.append(headText,tools);
  page.append(header,status,tabs,...Object.values(panels));
  function select(key){tab=key;for(const t of tabs.children){const on=t.dataset.tab===key;t.classList.toggle('active',on);t.setAttribute('aria-selected',String(on));}for(const [k,p] of Object.entries(panels))p.hidden=k!==key;
+  if(key==='explore'&&!panels.explore.childElementCount)renderExplore();
   if(key==='memory')renderMemory();if(key==='canvas')renderCanvas();if(key==='portfolio')renderPortfolio();if(key==='skills')renderSkills();if(key==='effect')renderEffect();if(key==='compare'&&!panels.compare.childElementCount)renderCompare();if(key==='meeting'&&!panels.meeting.childElementCount)renderMeetingForm();if(key==='whatif'&&!panels.whatif.childElementCount)renderWhatIf();}
 
  async function ensureCatalog(){if(!catalog){try{catalog=await post({action:'catalog'});}catch{catalog={surveys:[],products:[]};}}return catalog;}
@@ -1062,6 +1063,69 @@ function create(main){
   box.append(el('span','pm-label',monthName(meta.month).split(' ')[0]+' по дням'),strip,legend);
   if(!bad)box.classList.add('is-clean');
   return box;
+ }
+ /* --- исследование CSI: запрос → «как поняла» → CSI → поток опроса → переломные точки и события банка --- */
+ const VERDICTS={measurement:['Изменилась выборка опроса','warn'],survey:['Изменилось измерение (анкета/опрос)','warn'],experience:['Похоже на изменение клиентского опыта','bad'],flow:['CSI стабилен, изменился поток опроса','warn'],stable:['Заметных изменений нет','good']};
+ function renderExplore(prefill){
+  const host=panels.explore;host.replaceChildren();
+  host.append(el('h2','','Исследование CSI'),el('p','pulse-muted','Спросите своими словами, например «CSI 1007 по неделям за 8 недель». Платформа сначала перескажет, как поняла запрос, и построит только после подтверждения.'));
+  const form=el('form','pulse-ask'),q=el('input');q.type='text';q.placeholder='Например: CSI 1007 по неделям за 8 недель';q.setAttribute('aria-label','Запрос по CSI');q.value=prefill||'';
+  const go=button('Разобрать запрос');go.type='submit';form.append(q,go);
+  const line=el('p','pulse-status');line.setAttribute('role','status');const confirmHost=el('div'),out=el('div','ex-out');
+  form.onsubmit=e=>{e.preventDefault();if(!q.value.trim()){line.textContent='Введите запрос.';return;}busy(go,line,async()=>{const r=await post({action:'csi-parse',text:q.value});line.textContent='';out.replaceChildren();renderConfirm(confirmHost,r,out,line);});};
+  host.append(form,line,confirmHost,out);if(prefill)form.requestSubmit();
+ }
+ // «Поняла так»: недостающее выделено и не выбрано заранее — строить можно только после выбора.
+ function renderConfirm(host,r,out,line){
+  host.replaceChildren();const u={...r.understood},card=el('section','pulse-card ex-confirm');
+  card.append(el('h3','',r.missing.length?'Уточните, пожалуйста':'Поняла так'));
+  const grid=el('div','ex-fields');
+  const field=(label,control,missing)=>{const f=el('label','ex-field'+(missing?' is-missing':''));f.append(el('span','',label+(missing?' · уточните':'')),control);grid.append(f);return f;};
+  const survey=el('input');survey.type='number';survey.min='1';survey.value=u.id??'';survey.placeholder='номер';
+  const channel=el('select');channel.add(new Option('Пуш + СМС','communication'));channel.add(new Option('Экран успеха','success_screen'));channel.value=u.channel||'communication';
+  if(r.options?.length){channel.replaceChildren(new Option('выберите канал',''));for(const o of r.options)channel.add(new Option(o.label,o.channel));channel.value='';}
+  const grain=el('select');grain.add(new Option('выберите','') );grain.add(new Option('по неделям','week'));grain.add(new Option('по дням','day'));grain.value=u.grain||'';
+  const weeks=el('select');weeks.add(new Option('выберите',''));for(const [v,l] of [[4,'4 недели'],[8,'8 недель'],[13,'13 недель (квартал)']])weeks.add(new Option(l,v));
+  if(u.weeks&&![4,8,13].includes(u.weeks))weeks.add(new Option(u.weeks+' нед.',u.weeks));weeks.value=u.weeks?String(u.weeks):'';
+  field('Опрос'+(u.name?' · '+u.name:''),survey,r.missing.includes('survey'));field('Канал',channel,r.missing.includes('channel'));field('Разбивка',grain,r.missing.includes('grain'));field('Период',weeks,r.missing.includes('weeks'));
+  const summary=el('p','ex-summary'),build=button('Верно, строить',null,'pulse-btn accent');
+  const sync=()=>{const ok=survey.value&&channel.value&&grain.value&&weeks.value;build.disabled=!ok;
+   summary.textContent=ok?'CSI опроса #'+survey.value+(u.name&&+survey.value===u.id?' «'+u.name+'»':'')+' ('+(channel.value==='success_screen'?'экран успеха':'пуш + СМС')+') '+(grain.value==='day'?'по дням':'по неделям')+' за '+weeks.options[weeks.selectedIndex].text+', с числом оценок для сверки. Если CSI заметно изменился — проверю поток опроса и найду дату перелома.':'Заполните выделенные поля, чтобы построить.';};
+  for(const c of [survey,channel,grain,weeks])c.oninput=c.onchange=sync;sync();
+  build.onclick=()=>busy(build,line,async()=>{const res=await post({action:'csi-explore',channel:channel.value,id:Number(survey.value),grain:grain.value,weeks:Number(weeks.value)});line.textContent='';renderExploreResult(out,res);out.scrollIntoView({behavior:'smooth',block:'start'});});
+  card.append(grid,summary,(()=>{const row=el('div','pulse-row');row.append(build);return row;})());host.append(card);
+ }
+ function renderExploreResult(host,r){
+  host.replaceChildren();const v=VERDICTS[r.verdict]||['',''],num=x=>x==null?'—':nf.format(Math.round(x)),dec=x=>x==null?'—':cf.format(x);
+  const head=el('section','pulse-card ex-head');head.append(el('h3','','#'+r.id+' «'+r.name+'» · '+r.channelLabel+' · CSI '+(r.grain==='week'?'по неделям':'по дням')+' · '+spanLabel(r.from,r.to)),el('span','pulse-tag '+v[1],v[0]),el('p','ex-conclusion',r.conclusion));host.append(head);
+  // Шаг 1: CSI с числом оценок — для сверки с мастер-системой.
+  const s1=el('section','pulse-section ex-step');s1.append(el('h3','','1. CSI '+(r.grain==='week'?'по неделям':'по дням')));
+  const t=el('table','pulse-table ex-table'),h=el('tr');for(const x of ['Период','CSI','Оценок','К предыдущему'])h.append(el('th','',x));t.append(h);
+  let prev=null;for(const x of r.series){const tr=el('tr'),d=x.csiExact!=null&&prev!=null?x.csiExact-prev:null;tr.append(el('th','',x.from===x.to?dateLabel(x.from):spanLabel(x.from,x.to)),el('td','',dec(x.csi)),el('td','',num(x.ratings)),el('td',d!=null&&d<=-.05?'bad':d!=null&&d>=.05?'good':'',d==null?'—':(d>=.005?'+':d<=-.005?'−':'±')+cf.format(Math.abs(d))));t.append(tr);if(x.csiExact!=null)prev=x.csiExact;}
+  const wrap=el('div','pulse-table-wrap');wrap.append(t);s1.append(wrap,el('p','pulse-muted','Для сверки с мастер-системой: CSI — средневзвешенный по оценкам 1–5, до сотых; даты периодов и число оценок — выше.'));
+  const pts=r.daily.filter(x=>x.csi!=null&&x.date>=r.from).map(x=>[x.date,x.csi]),csiPoint=r.points.find(p=>p.metric==='csi');
+  if(pts.length>1)s1.append(el('h4','pc-chart-title','CSI по дням'+(csiPoint?' · перелом '+dateLabel(csiPoint.date):'')),lineChart({series:[{points:pts,cls:'primary',zeroless:true}],marker:csiPoint?.date,format:v=>cf.format(v),height:170,label:'CSI по дням',events:r.marks.filter(m=>m.date>=r.from)}));
+  host.append(s1);
+  // Шаги 2–3: поток опроса и переломные точки. При стабильном CSI — свёрнуты за предупреждением (вариант «б»).
+  const s2=el('section','pulse-section ex-step');s2.append(el('h3','','2. Изменился опрос или клиенты?'),el('p','pulse-muted','Средние в день до и после '+dateLabel(r.pivot)));
+  const ft=el('table','pulse-table ex-table'),fh=el('tr');for(const x of ['Показатель','До, в день','После, в день','Изменение'])fh.append(el('th','',x));ft.append(fh);
+  for(const f of r.flow){const tr=el('tr');tr.append(el('th','',f.label),el('td','',num(f.before)),el('td','',num(f.after)),el('td',f.change!=null&&f.change<=-10?'bad':f.change!=null&&f.change>=10?'warn':'',f.change==null?'—':(f.change>0?'+':f.change<0?'−':'')+df.format(Math.abs(f.change))+'%'));ft.append(tr);}
+  if(r.stopShare&&r.stopShare[0]!=null){const tr=el('tr');tr.append(el('th','','Доля стоп-листов'),el('td','',df.format(r.stopShare[0])+'%'),el('td','',df.format(r.stopShare[1])+'%'),el('td',r.stopShare[1]-r.stopShare[0]>=3?'warn':'',(r.stopShare[1]-r.stopShare[0]>=0?'+':'−')+df.format(Math.abs(r.stopShare[1]-r.stopShare[0]))+' п.п.'));ft.append(tr);}
+  const fw=el('div','pulse-table-wrap');fw.append(ft);s2.append(fw,el('p','ex-flow-verdict',r.flowMoved.length?'Поток изменился: '+r.flowMoved.join(', ')+'.':'Поток опроса не менялся: события, отправки и ответы в пределах ±10%.'));
+  const s3=el('section','pulse-section ex-step');s3.append(el('h3','','3. Переломные точки и события банка'));
+  if(!r.points.length)s3.append(el('p','pulse-muted','Переломных точек нет.'));
+  for(const p of r.points){const row=el('div','ex-point');const val=p.metric==='csi'?dec(p.before)+' → '+dec(p.after):num(p.before)+' → '+num(p.after)+' в день';
+   row.append(el('b','',p.label+' · '+dateLabel(p.date)),el('span','',val));
+   if(p.events.length)for(const m of p.events)row.append(el('span','ex-event','В календаре '+dateLabel(m.date)+': '+m.title+(m.note?' — '+m.note:'')));
+   else row.append(el('span','ex-noevent','В календаре ±3 дня событий нет'));s3.append(row);}
+  if(r.requestText){const box=el('div','ex-request'),area=el('textarea','pr-text');area.value=r.requestText;area.rows=4;area.setAttribute('aria-label','Текст запроса в продукт');const l=el('p','pulse-status');l.setAttribute('role','status');
+   box.append(el('h4','pc-chart-title','Запрос в продукт'),area,(()=>{const row=el('div','pulse-row');row.append(button('Скопировать текст',async()=>{try{await navigator.clipboard.writeText(area.value);l.textContent='Скопировано.';}catch{l.textContent='Выделите текст и нажмите Ctrl+C.';}},'pulse-btn accent'));return row;})(),l);s3.append(box);}
+  if(r.verdict==='flow'){const warn=el('div','ex-warn');const more=el('div');more.hidden=true;more.append(s2,s3);
+   const b=button('Показать подробнее',()=>{more.hidden=!more.hidden;b.textContent=more.hidden?'Показать подробнее':'Скрыть';},'pulse-btn ghost');
+   warn.append(el('p','',r.conclusion),b);host.append(warn,more);}
+  else if(r.verdict==='stable'){const d=el('details','pc-how');d.append(el('summary','','Поток опроса и переломные точки'),s2,s3);host.append(d);}
+  else host.append(s2,s3);
+  const how=el('details','pc-how');how.append(el('summary','','Как считается'),el('p','pulse-muted',r.method));host.append(how);
  }
  /* --- черновик доклада: сверка с мастер-системой, зона, месяц, текст для Телеграма --- */
  const reportDialog=el('dialog','pulse-dialog pr-dialog');document.body.append(reportDialog);

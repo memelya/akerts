@@ -905,3 +905,27 @@ input.sa-switch:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .pr-method{font-size:12px}
 .pr-foot{justify-content:flex-end}
 .data-file-note{flex-basis:100%;font-size:12px;color:var(--text-secondary)}
+
+/* --- исследование CSI --- */
+.ex-confirm{display:flex;flex-direction:column;gap:12px}
+.ex-confirm h3{margin:0}
+.ex-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px}
+.ex-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+.ex-field input,.ex-field select{padding:8px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--raised);color:var(--text);font:inherit;font-size:14px}
+.ex-field.is-missing span{color:#d5a53f;font-weight:600}
+.ex-field.is-missing input,.ex-field.is-missing select{border-color:#d5a53f}
+.ex-summary{margin:0;font-size:14px;line-height:20px;color:var(--text-secondary)}
+.ex-out{display:flex;flex-direction:column;gap:14px;margin-top:14px;scroll-margin-top:80px}
+.ex-head{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.ex-head h3{margin:0;font-size:17px}
+.ex-conclusion{margin:0;font-size:15px;line-height:22px;color:var(--text)}
+.ex-step h3{margin:0 0 6px;font-size:15px}
+.ex-table td.bad{color:var(--negative)}.ex-table td.good{color:var(--positive)}.ex-table td.warn{color:#d5a53f}
+.ex-table td,.ex-table th{font-variant-numeric:tabular-nums}
+.ex-flow-verdict{margin:6px 0 0;font-size:14px;color:var(--text)}
+.ex-point{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised);margin-bottom:8px;font-size:13px}
+.ex-point b{font-size:14px;color:var(--text)}
+.ex-event{color:var(--positive)}.ex-noevent{color:#d5a53f}
+.ex-request{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.ex-warn{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:10px;border:1px solid color-mix(in srgb,#d5a53f 55%,var(--line));background:color-mix(in srgb,#d5a53f 8%,transparent)}
+.ex-warn p{margin:0;font-size:14px;line-height:20px;color:var(--text);flex:1 1 320px}

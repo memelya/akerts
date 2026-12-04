@@ -2456,6 +2456,191 @@ class Pulse:
                           'доля стоп-листов или политики +3 п.п. и больше, или отправки −10% при нормальных событиях → платформа опросов; '
                           'ответы −10% при нормальных отправках → сохранение ответов или открытие ссылок. План — из справочника опросов.'}
 
+    # -- исследование CSI: CSI → поток опроса → переломные точки → события банка ------------------------------
+    EXPLORE = {'csi_strong': 0.05, 'flow_change': 10, 'calendar_days': 3}
+
+    def csi_parse(self, request):
+        """Разбор запроса «CSI 1007 по неделям за 8 недель» без модели: опрос, канал, разбивка, период.
+        Возвращает понятое и список того, что нужно уточнить — строить можно только после подтверждения."""
+        text = clean_text(request.get('text'), 'Запрос', 400) or ''
+        state, _ = self.snapshot()
+        lower = text.casefold()
+        ids = [int(x) for x in re.findall(r'(?<!\d)(\d{2,7})(?!\d)', text)]
+        channel = 'success_screen' if re.search(r'экран|success', lower) else 'communication' if re.search(r'пуш|смс|sms|push', lower) else None
+        known = {(s['meta']['channel'], s['event']['id']): s['meta']['name'] for s in state['surveys']}
+        survey, missing, options = None, [], []
+        for ident in ids:
+            channels = [c for c in CHANNELS if (c, ident) in known]
+            if channels:
+                if channel in channels:
+                    survey = (channel, ident)
+                elif len(channels) == 1:
+                    survey, channel = (channels[0], ident), channels[0]
+                else:
+                    options = [{'channel': c, 'id': ident, 'label': '#' + str(ident) + ' · ' + known[(c, ident)] + ' · ' + CHANNEL_LABELS[c]} for c in channels]
+                    missing.append('channel')
+                break
+        if not survey and 'channel' not in missing:
+            missing.append('survey')
+        grain = 'day' if re.search(r'по\s*дн|дням|ежеднев', lower) else 'week' if re.search(r'недел', lower) else None
+        weeks = None
+        match = re.search(r'(\d{1,2})\s*недел', lower)
+        if match:
+            weeks = max(2, min(13, int(match.group(1))))
+        elif re.search(r'квартал|3\s*мес', lower):
+            weeks = 13
+        elif re.search(r'месяц', lower):
+            weeks = 5
+        if not grain:
+            missing.append('grain')
+        if not weeks:
+            missing.append('weeks')
+        understood = {'channel': survey[0] if survey else channel, 'id': survey[1] if survey else None,
+                      'name': known.get(survey) if survey else None, 'grain': grain, 'weeks': weeks}
+        return {'text': text, 'understood': understood, 'missing': missing, 'options': options,
+                'defaults': {'grain': 'week', 'weeks': 8}}
+
+    def csi_explore(self, request):
+        """Исследование CSI по шагам пользователя: CSI по дням/неделям с числом оценок → изменился ли поток опроса
+        (события, стоп-листы, отправки, ответы) → переломные точки → события банка из календаря ±3 дня → вывод и,
+        если события нет, текст запроса в продукт. Числа считает платформа; CSI — средневзвешенный, до сотых."""
+        state, revision = self.snapshot()
+        channel, ident = request.get('channel'), request.get('id')
+        grain, weeks = request.get('grain'), request.get('weeks')
+        if channel not in CHANNELS or type(ident) is not int:
+            raise ValueError('Укажите опрос и канал.')
+        if grain not in ('day', 'week') or type(weeks) is not int or not 2 <= weeks <= 13:
+            raise ValueError('Укажите разбивку (дни или недели) и период от 2 до 13 недель.')
+        selected = self.surveys(state, channel, ident)
+        if not selected:
+            raise ValueError('Опрос #' + str(ident) + ' не найден в канале «' + CHANNEL_LABELS[channel] + '».')
+        name = selected[0]['meta']['name']
+        keys = [(channel, ident)]
+        latest = self.last_day(revision, keys)
+        if not latest:
+            raise ValueError('Для опроса нет дневных строк.')
+        end = dt.date.fromisoformat(latest)
+        start = end - dt.timedelta(days=7 * weeks - 1)
+        # Переломные точки ищутся на 8 неделях независимо от периода показа: поиску нужно 7+ дней с каждой стороны.
+        detect_start = min(start, end - dt.timedelta(days=WINDOW_DAYS - 1))
+        rows = self.daily(revision, keys, detect_start.isoformat(), latest)
+        fields = ('events', 'stop', 'contactPolicy', 'sends', 'answers', 'csiWeight', 'csiSample', 'csiSquare')
+        by_day = defaultdict(lambda: dict.fromkeys(fields, 0))
+        for row in rows:
+            cell = by_day[row['date']]
+            for f in fields:
+                cell[f] += row.get(f) or 0
+        # Периоды: недели заканчиваются на последней дате выгрузки, чтобы последняя неделя была полной.
+        periods = []
+        if grain == 'week':
+            for w in range(weeks):
+                a = start + dt.timedelta(days=7 * w)
+                periods.append((a, a + dt.timedelta(days=6)))
+        else:
+            periods = [(start + dt.timedelta(days=i),) * 2 for i in range(7 * weeks)]
+        def total(a, b):
+            out = dict.fromkeys(fields, 0)
+            day = a
+            while day <= b:
+                for f in fields:
+                    out[f] += by_day.get(day.isoformat(), {}).get(f, 0)
+                day += dt.timedelta(days=1)
+            return out
+        series = []
+        for a, b in periods:
+            t = total(a, b)
+            series.append({'from': a.isoformat(), 'to': b.isoformat(), 'csi': round(t['csiWeight'] / t['csiSample'], 2) if t['csiSample'] else None,
+                           'csiExact': t['csiWeight'] / t['csiSample'] if t['csiSample'] else None, 'ratings': t['csiSample'],
+                           'events': t['events'], 'stop': t['stop'], 'contactPolicy': t['contactPolicy'], 'sends': t['sends'], 'answers': t['answers']})
+        # Шаг 1: заметно ли изменился CSI — переломная точка дневного ряда и последняя неделя к предыдущим.
+        daily = {d: v for d, v in by_day.items()}
+        csi_shift = detect_shift(daily, 'csi')
+        last7, before = total(end - dt.timedelta(days=6), end), total(start, end - dt.timedelta(days=7))
+        m1, n1, v1 = csi_stats([{'csiSample': last7['csiSample'], 'csiWeight': last7['csiWeight'], 'csiSquare': last7['csiSquare']}])
+        m0, n0, v0 = csi_stats([{'csiSample': before['csiSample'], 'csiWeight': before['csiWeight'], 'csiSquare': before['csiSquare']}])
+        delta = m1 - m0 if m1 is not None and m0 is not None else None
+        z = delta / math.sqrt(v1 / n1 + v0 / n0) if delta is not None and n1 and n0 else 0
+        point = csi_shift['date'] if csi_shift and csi_shift['direction'] else None
+        strong = bool(csi_shift) or (delta is not None and abs(delta) >= self.EXPLORE['csi_strong'] and abs(z) >= 2)
+        # Шаг 2: изменился ли поток опроса — до и после переломной точки (или последняя неделя к остальным).
+        flow_point = None
+        if not point:
+            # CSI не сдвинулся: опорной точкой для потока берётся сильнейший сдвиг событий, отправок или ответов, если он есть.
+            steps = [detect_shift(by_day, f) for f in ('events', 'sends', 'answers')]
+            steps = [x for x in steps if x and abs(x['relative'] or 0) >= self.EXPLORE['flow_change']]
+            flow_point = max(steps, key=lambda x: x['score'])['date'] if steps else None
+        pivot = dt.date.fromisoformat(point or flow_point) if (point or flow_point) else end - dt.timedelta(days=6)
+        base_from = max(detect_start, pivot - dt.timedelta(days=28))
+        days_before, days_after = max(1, (pivot - base_from).days), (end - pivot).days + 1
+        b_tot, a_tot = total(base_from, pivot - dt.timedelta(days=1)), total(pivot, end)
+        per_day = lambda t, n, f: t[f] / n if n else None
+        flow = []
+        for f, label in (('events', 'События'), ('stop', 'Стоп-листы'), ('contactPolicy', 'Политика контактов'), ('sends', 'Отправки' if channel == 'communication' else 'Показы'), ('answers', 'Ответы')):
+            if channel == 'success_screen' and f in ('stop', 'contactPolicy'):
+                continue
+            b, a = per_day(b_tot, days_before, f), per_day(a_tot, days_after, f)
+            change = (a - b) / b * 100 if b else None
+            flow.append({'metric': f, 'label': label, 'before': round(b, 1) if b is not None else None, 'after': round(a, 1) if a is not None else None,
+                         'change': round(change, 1) if change is not None else None,
+                         'moved': change is not None and abs(change) >= self.EXPLORE['flow_change'] and f in ('events', 'sends', 'answers')})
+        stop_share = [b_tot['stop'] / b_tot['events'] * 100 if b_tot['events'] else None, a_tot['stop'] / a_tot['events'] * 100 if a_tot['events'] else None]
+        flow_moved = [dict(x, text=x['label'].lower() + ' ' + short_pct(x['change'])) for x in flow if x['moved']]
+        if None not in stop_share and stop_share[1] - stop_share[0] >= 3:
+            flow_moved.append({'label': 'Доля стоп-листов', 'text': 'доля стоп-листов ' + ('{:.0f}'.format(stop_share[0])) + '% → ' + ('{:.0f}'.format(stop_share[1])) + '%'})
+        # Шаг 3: переломные точки потока и события банка рядом с ними.
+        points = []
+        if point:
+            points.append({'metric': 'csi', 'label': 'CSI', 'date': point, 'before': round(csi_shift['before'], 2), 'after': round(csi_shift['after'], 2)})
+        for f, label in (('events', 'События'), ('sends', 'Отправки'), ('answers', 'Ответы')):
+            sh = detect_shift(daily, f)
+            if sh and sh['severity'] in ('high', 'medium') and abs(sh['relative'] or 0) >= self.EXPLORE['flow_change']:
+                points.append({'metric': f, 'label': label, 'date': sh['date'], 'before': round(sh['before']), 'after': round(sh['after']), 'relative': sh['relative']})
+        products = {p.casefold() for p in selected[0]['meta'].get('products', [])}
+        marks = []
+        for item in self.calendar_marks():
+            related = ident in (item.get('ids') or []) or (not item.get('ids') and (not item.get('channel') or item['channel'] == channel)
+                                                         and (not item.get('product') or item['product'].casefold() in products))
+            if related:
+                marks.append(item)
+        for p in points:
+            day = dt.date.fromisoformat(p['date'])
+            p['events'] = [m for m in marks if abs((dt.date.fromisoformat(m['date']) - day).days) <= self.EXPLORE['calendar_days']]
+        # Вывод.
+        csi_point = next((p for p in points if p['metric'] == 'csi'), None)
+        if strong and flow_moved:
+            verdict, text_ = 'measurement', 'CSI изменился, и вместе с ним изменился поток опроса (' + ', '.join(x['text'] for x in flow_moved) + ' с ' + human_date(pivot.isoformat()) + '). Вероятно, изменилась выборка опроса, а не клиентский опыт: сначала разберите поток.'
+        elif strong and csi_point and any(m['kind'] in ('other', 'policy') and re.search(r'анкет|вопрос|опрос', (m['title'] + ' ' + m['note']).casefold()) for m in csi_point['events']):
+            verdict, text_ = 'survey', 'CSI изменился при неизменном потоке, и в дату перелома в календаре — изменение анкеты или опроса. Вероятная причина — изменение самого измерения; уточните у продукта сопоставимость оценок.'
+        elif strong:
+            verdict, text_ = 'experience', 'CSI изменился при неизменном потоке опроса — похоже на изменение клиентского опыта. Сопоставьте переломную точку с событиями банка.'
+        elif flow_moved:
+            answers = next((x for x in flow_moved if x.get('metric') == 'answers'), None)
+            verdict, text_ = 'flow', ('CSI стабилен, но с ' + human_date(pivot.isoformat()) + ' изменился поток опроса: ' + ', '.join(x['text'] for x in flow_moved)
+                                      + '. Клиентский опыт не изменился' + (', но оценок ' + ('меньше' if answers['change'] < 0 else 'больше') + ' обычного' if answers else '') + '.')
+        else:
+            verdict, text_ = 'stable', 'CSI и поток опроса стабильны: заметных изменений нет.'
+        request_text = None
+        if strong and csi_point and not csi_point['events']:
+            first, last = series[0], series[-1]
+            request_text = ('Добрый день! По опросу #' + str(ident) + ' «' + name + '» (' + CHANNEL_LABELS[channel] + ') с ' + human_date(csi_point['date'])
+                            + ' CSI ' + ('снизился' if csi_point['after'] < csi_point['before'] else 'вырос') + ' с ' + ('{:.2f}'.format(csi_point['before'])).replace('.', ',')
+                            + ' до ' + ('{:.2f}'.format(csi_point['after'])).replace('.', ',') + ' (по ' + ('неделям' if grain == 'week' else 'дням') + ': '
+                            + ' → '.join(('{:.2f}'.format(x['csi'])).replace('.', ',') for x in series[-4:] if x['csi'] is not None)
+                            + ', оценок ~' + compact(sum(x['ratings'] for x in series[-4:]) / max(1, len(series[-4:]))) + ' за ' + ('неделю' if grain == 'week' else 'день') + '). '
+                            + ('Поток опроса не менялся: отправки и ответы на прежнем уровне. ' if not flow_moved else 'При этом изменился поток опроса: ' + ', '.join(x['text'] for x in flow_moved) + '. ')
+                            + 'Подскажите, пожалуйста, были ли ' + human_date(csi_point['date']) + ' или в ближайшие дни изменения в продукте, анкете, сценарии показа или условиях для клиентов?')
+        return {'channel': channel, 'channelLabel': CHANNEL_LABELS[channel], 'id': ident, 'name': name, 'grain': grain, 'weeks': weeks,
+                'from': start.isoformat(), 'to': end.isoformat(), 'series': series, 'csiDelta': round(delta, 2) if delta is not None else None,
+                'strong': strong, 'pivot': pivot.isoformat(), 'flow': flow, 'stopShare': [round(x, 1) if x is not None else None for x in stop_share],
+                'flowMoved': [x['text'] for x in flow_moved], 'flowPoint': flow_point, 'points': points, 'verdict': verdict, 'conclusion': text_, 'requestText': request_text,
+                'daily': [{'date': d, 'csi': round(v['csiWeight'] / v['csiSample'], 2) if v['csiSample'] else None, 'ratings': v['csiSample'],
+                           'sends': v['sends'], 'answers': v['answers'], 'events': v['events']} for d, v in sorted(by_day.items()) if d >= detect_start.isoformat()],
+                'marks': marks,
+                'method': 'CSI — средневзвешенный по оценкам 1–5, до сотых; для сверки с мастер-системой указаны точные даты и число оценок. '
+                          'Сильное изменение — найденная переломная точка CSI или последняя неделя к предыдущим на 0,05 и больше за пределами разброса оценок. '
+                          'Поток — средние в день до и после переломной точки; изменение от 10% по событиям, отправкам или ответам. '
+                          'События банка — из календаря событий, ±3 дня от переломной точки.'}
+
     def survey_check(self, request):
         """Проверки одного опроса за последние две недели (неделя = 7 дней по последнюю дату выгрузки).
         Каждая проверка возвращает правило, факт и итог: ok / attention / problem / na."""
@@ -3217,6 +3402,10 @@ class Pulse:
             return self.journal_add(request)
         if action == 'report-draft':
             return self.report_draft(request)
+        if action == 'csi-parse':
+            return self.csi_parse(request)
+        if action == 'csi-explore':
+            return self.csi_explore(request)
         if action == 'event-add':
             return self.event_add(request)
         if action == 'event-impact':
