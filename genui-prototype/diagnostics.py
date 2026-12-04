@@ -37,7 +37,8 @@ def inspect(root,port=8015,probe_cli=False):
         with socket.socket() as listener:listener.bind(('127.0.0.1',port))
         add('Порт',True,str(port)+' свободен')
     except OSError:add('Порт',False,str(port)+' занят. При запуске будет выбран следующий свободный порт; используйте адрес из окна сервера.')
-    for name,channel in (('push-sms.csv','communication'),('success-screen.csv','success_screen'),('products.csv','reference')):
+    from csv_sources import discover
+    for name,channel,_ in [*discover(root/'date'),('products.csv','reference','reference')]:
         path=root/'date'/name
         try:
             if not path.exists():add(name,True,'Файл пока не добавлен');continue

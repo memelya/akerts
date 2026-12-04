@@ -1403,13 +1403,13 @@ function create(main){
 function askDialog(text){location.hash='#dialog';setTimeout(()=>{const q=document.getElementById('query'),form=document.getElementById('queryForm');if(q&&form){q.value=text;q.dispatchEvent(new Event('input',{bubbles:true}));form.requestSubmit();}},250);}
 /* ---------- загрузка CSV ---------- */
 const expected={'push-sms.csv':'day_part','success-screen.csv':'mp_status','products.csv':'Опрос'};
-function guessName(file,text){const name=file.name.toLowerCase();if(expected[name])return name;const head=text.replace(/^﻿/,'').split(/\r?\n/,1)[0].toLowerCase();if(head.includes('mp_status'))return 'success-screen.csv';if(head.includes('status_det'))return 'push-sms.csv';if(head.includes('опрос')&&head.includes('продукт'))return 'products.csv';return null;}
+function guessName(file,text){const name=file.name.toLowerCase();if(expected[name])return name;if(/^(push-sms|success-screen)-update.*\.csv$/.test(name))return name;const head=text.replace(/^﻿/,'').split(/\r?\n/,1)[0].toLowerCase();if(head.includes('mp_status'))return 'success-screen.csv';if(head.includes('status_det'))return 'push-sms.csv';if(head.includes('опрос')&&head.includes('продукт'))return 'products.csv';return null;}
 async function readText(file){const buffer=await file.arrayBuffer();const bytes=new Uint8Array(buffer);if(bytes[0]===0xff&&bytes[1]===0xfe)return new TextDecoder('utf-16le').decode(buffer);if(bytes[0]===0xfe&&bytes[1]===0xff)return new TextDecoder('utf-16be').decode(buffer);try{return new TextDecoder('utf-8',{fatal:true}).decode(buffer);}catch{return new TextDecoder('windows-1251').decode(buffer);}}
 async function uploadFiles(files,log){
  log.replaceChildren();let saved=0;
  for(const file of files){const row=el('p','pulse-upload-row','⏳ '+file.name);log.append(row);
   try{if(file.size>150*1024*1024)throw new Error('файл больше 150 МБ, положите его в папку date вручную');const text=await readText(file);const name=guessName(file,text);if(!name)throw new Error('не удалось определить тип по имени и заголовку');
-   const result=await post({name,content:text},'/api/pulse/upload');row.textContent=result.message;row.classList.add('good');saved++;}
+   const result=await post({name,content:text,original:file.name},'/api/pulse/upload');row.textContent=result.message;row.classList.add('good');saved++;}
   catch(error){row.textContent=file.name+': '+error.message;row.classList.add('bad');}
  }
  if(saved){const done=el('p','pulse-upload-row','Перечитываем данные…');log.append(done);try{const r=await fetch('/api/genui/status');const s=await r.json();done.textContent=s.data?.error?'CSV сохранены, но не применены: '+s.data.error:'Данные обновлены: опросов '+(s.data?.surveys??0)+'. Брифинг готовится.';document.getElementById('refreshData')?.click();window.dispatchEvent(new CustomEvent('pulse:data'));}catch{done.textContent='CSV сохранены. Нажмите «Проверить данные».';}}

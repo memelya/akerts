@@ -12,6 +12,7 @@ from query_contract import compile_query,Clarification
 from genui_extended import execute_query
 
 FILES=(('push-sms.csv','communication'),('success-screen.csv','success_screen'))
+from csv_sources import discover,compose
 
 class ImportProgress:
     """Прогресс первого (тяжёлого) импорта CSV для экрана загрузки. Читается без блокировки движка."""
@@ -89,9 +90,13 @@ class Engine:
     def full_state(self):
         return self._build(self.updates,self.document.get('products',{}),self.document.get('reference'))
 
+    def _sources(self):
+        """Основные файлы, обновления (push-sms-update*.csv, success-screen-update*.csv) и справочник продуктов."""
+        return [*discover(self.root/'date'),('products.csv','reference','reference')]
+
     def _signature(self):
         values=[]
-        for name in ('push-sms.csv','success-screen.csv','products.csv'):
+        for name,_,_ in self._sources():
             file=self.root/'date'/name;stat=file.stat() if file.exists() else None
             values.append((name,stat.st_size if stat else None,stat.st_mtime_ns if stat else None))
         return tuple(values)
@@ -105,17 +110,17 @@ class Engine:
 
     def _read(self):
         digest=hashlib.sha256();documents=[];files=[]
-        for name,channel in (*FILES,('products.csv','reference')):
+        for name,channel,role in self._sources():
             file=self.root/'date'/name;raw=file.read_bytes() if file.exists() else b'';stat=file.stat() if file.exists() else None
             digest.update(name.encode());digest.update(raw);digest.update(str(stat.st_mtime_ns if stat else '').encode())
-            documents.append((name,channel,raw));files.append({'file':'date/'+name,'rows':0,'modified':dt.datetime.fromtimestamp(stat.st_mtime).strftime('%d.%m.%Y %H:%M:%S') if stat else 'файл не найден'})
+            documents.append((name,channel,raw));files.append({'file':'date/'+name,'rows':0,'role':role,'modified':dt.datetime.fromtimestamp(stat.st_mtime).strftime('%d.%m.%Y %H:%M:%S') if stat else 'файл не найден'})
         return documents,files,digest.hexdigest()
 
     def _candidate(self,mode,progress=None):
         if mode not in ('merge','replace'):raise DataError('Режим загрузки: merge или replace.')
         if self.cache_error:raise DataError(self.cache_error)
         track=progress.phase if progress else (lambda *a,**k:None);note=progress.file if progress else (lambda *a,**k:None)
-        signature=self._signature();documents,files,fingerprint=self._read();incoming=[];products={}
+        signature=self._signature();documents,files,fingerprint=self._read();incoming=[];products={};parsed=[]
         sizes={name:max(1,len(raw)) for name,channel,raw in documents if channel!='reference'};total=sum(sizes.values());passed=0
         track('parse',0.0)
         for index,(name,channel,raw) in enumerate(documents):
@@ -126,11 +131,22 @@ class Engine:
                 def report(fraction,rows,name=name,base=base,share=share):
                     note(name,rows=rows,fraction=fraction);track('parse',base+share*fraction,name)
                 note(name,active=True)
-                rows,stats=parse_csv(raw,channel,'date/'+name,report if progress else None);incoming.extend(rows);files[index].update(stats)
+                rows,stats=parse_csv(raw,channel,'date/'+name,report if progress else None);parsed.append({'name':name,'channel':channel,'role':files[index]['role'],'rows':rows});files[index].update(stats)
                 passed+=sizes[name];note(name,rows=len(rows),fraction=1,done=True,active=False)
+        # Основной файл — до первой даты обновления, обновление — со своей первой даты (см. csv_sources).
+        incoming,summary=compose(parsed)
+        for item in files:
+            item.update(summary.get(item['file'].split('/')[-1],{}))
         track('merge',0.0,'строк: '+format(len(incoming),',').replace(',','\u00a0'))
         previous=self.updates
-        records=merge_records(previous if mode=='merge' else [],incoming)
+        # За период, который покрывают файлы канала, ранее загруженная история заменяется файлами, а не дописывается:
+        # исправленные или удалённые в выгрузке строки не должны оставаться в базе.
+        cover={}
+        for row in incoming:
+            low,high=cover.get(row['channel'],(row['date'],row['date']))
+            cover[row['channel']]=(min(low,row['date']),max(high,row['date']))
+        kept=[r for r in previous if not (r['channel'] in cover and cover[r['channel']][0]<=r['date']<=cover[r['channel']][1])]
+        records=merge_records(kept if mode=='merge' else [],incoming)
         track('quality',0.0)
         reference={key:self.baseline.get(key,{}) for key in REFERENCE_KEYS}
         report=quality_report(previous,records,self.document.get('products',{}),products,files,reference,incoming)

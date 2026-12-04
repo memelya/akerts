@@ -388,7 +388,7 @@ async function refreshStatus(){
   $('dataInstructions').hidden=Boolean(hasData&&!data.error);
   $('dataFileList').replaceChildren();
   for(const file of data.files){
-   const line=node('div','data-file');line.append(node('b','',file.file),node('span','',(file.rows||0)+' строк · '+file.modified));$('dataFileList').append(line);
+   const line=node('div','data-file');line.append(node('b','',file.file),node('span','',(file.rows||0)+' строк · '+file.modified));if(file.note)line.append(node('small','data-file-note',file.note));$('dataFileList').append(line);
   }
  }catch{
   dataStatus={ready:false,message:'Не удалось проверить данные проекта.'};

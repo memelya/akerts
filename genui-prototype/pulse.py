@@ -1224,26 +1224,99 @@ class Pulse:
 
     # -- upload --------------------------------------------------------------
     def upload(self, request):
+        """Сохраняет CSV в папку date. Роль файла определяется по периоду: если выгрузка начинается позже основного
+        файла канала, она сохраняется как обновление push-sms-update-<дата>.csv / success-screen-update-<дата>.csv,
+        и основной файл с историей не затирается. Перекрытые файлы переносятся в date/archive, а не удаляются."""
+        from csv_data import parse_csv
+        from csv_sources import BASES, PREFIXES, update_channel, start_from_name, human
         name = request.get('name')
-        if name not in UPLOADS:
-            raise ValueError('Выберите файл push-sms.csv, success-screen.csv или products.csv.')
+        channel = update_channel(name) if isinstance(name, str) else None
+        if name not in UPLOADS and not channel:
+            raise ValueError('Выберите файл push-sms.csv, success-screen.csv, products.csv или файл обновления push-sms-update…csv / success-screen-update…csv.')
         content = request.get('content')
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Файл пустой.')
-        text = content.lstrip('﻿')
+        text = content.lstrip('\ufeff')
         header = text.splitlines()[0] if text else ''
         delimiter = max(';,\t', key=header.count)
         columns = [c.strip().strip('"') for c in header.split(delimiter)]
-        expected = UPLOADS[name]
+        base_name = BASES[channel] if channel else name
+        expected = UPLOADS[base_name]
         if [c.casefold() for c in columns] != [c.casefold() for c in expected]:
-            raise ValueError('Заголовок не совпадает с форматом ' + name + ': нужен «' + ';'.join(expected) + '», получен «' + header[:200] + '».')
-        target = self.root / 'date' / name
-        target.parent.mkdir(parents=True, exist_ok=True)
+            raise ValueError('Заголовок не совпадает с форматом ' + base_name + ': нужен «' + ';'.join(expected) + '», получен «' + header[:200] + '».')
+        folder = self.root / 'date'
+        folder.mkdir(parents=True, exist_ok=True)
+        archived, role, period = [], 'reference', None
+        if base_name != 'products.csv':
+            channel = channel or next(c for c, n in BASES.items() if n == base_name)
+            rows, _ = parse_csv(text.encode('utf-8'), channel, name)
+            if not rows:
+                raise ValueError('В файле нет строк с данными.')
+            period = (min(r['date'] for r in rows), max(r['date'] for r in rows))
+            base_path = folder / BASES[channel]
+            base_period = self.file_period(base_path, channel) if base_path.exists() else None
+            # Обновление: явно названо так или начинается позже основного файла.
+            is_update = bool(update_channel(name)) or (base_period is not None and period[0] > base_period[0])
+            role = 'update' if is_update else 'base'
+            target_name = PREFIXES[channel] + '-' + period[0] + '.csv' if is_update else BASES[channel]
+            for other in folder.iterdir():
+                if not other.is_file() or update_channel(other.name) != channel or other.name == target_name:
+                    continue
+                start = start_from_name(other.name)
+                other_period = (start, None) if start else self.file_period(other, channel)
+                # Новое обновление перекрывает обновления с той же или более поздней датой начала;
+                # новый основной файл — обновления, чей период он уже покрывает целиком.
+                if is_update and other_period and other_period[0] >= period[0]:
+                    archived.append(self.archive_file(other))
+                elif not is_update:
+                    end = other_period[1] if other_period and other_period[1] else (self.file_period(other, channel) or (None, None))[1]
+                    if end and end <= period[1]:
+                        archived.append(self.archive_file(other))
+        else:
+            target_name = 'products.csv'
+        target = folder / target_name
         temporary = target.with_suffix('.upload.tmp')
-        temporary.write_text('﻿' + text, encoding='utf-8', newline='')
+        temporary.write_text('\ufeff' + text, encoding='utf-8', newline='')
         temporary.replace(target)
-        rows = max(len(text.splitlines()) - 1, 0)
-        return {'saved': name, 'rows': rows, 'message': name + ' сохранён в папку date: строк ' + fmt_int(rows) + '.'}
+        count = max(len(text.splitlines()) - 1, 0)
+        original = request.get('original') if isinstance(request.get('original'), str) and len(request.get('original')) < 300 else None
+        name = original or name
+        message = name + ' сохранён в папку date'
+        if role == 'update':
+            starts = [start_from_name(f.name) or (self.file_period(f, channel) or (None,))[0] for f in folder.iterdir() if f.is_file() and update_channel(f.name) == channel]
+            first_update = min([x for x in starts if x] or [period[0]])
+            message = name + ' сохранён как обновление ' + target_name + ': период ' + human(period[0]) + '–' + human(period[1]) + ', строк ' + fmt_int(count) \
+                + '. Основной файл ' + BASES[channel] + ' не изменён и используется до ' + human((dt.date.fromisoformat(first_update) - dt.timedelta(days=1)).isoformat()) + '.'
+        elif role == 'base':
+            message = name + ' сохранён как основной файл ' + target_name + ': период ' + human(period[0]) + '–' + human(period[1]) + ', строк ' + fmt_int(count) + '.'
+        else:
+            message += ': строк ' + fmt_int(count) + '.'
+        if archived:
+            message += ' Перекрытые файлы перенесены в date/archive: ' + ', '.join(archived) + '.'
+        return {'saved': target_name, 'role': role, 'rows': count, 'archived': archived, 'message': message}
+
+    def file_period(self, path, channel):
+        """Первая и последняя дата в CSV: из сводки последнего импорта, иначе разбором файла."""
+        for item in (self.engine.status or {}).get('files', []):
+            if item.get('file') == 'date/' + path.name and item.get('from') and item.get('modified'):
+                try:
+                    if dt.datetime.fromtimestamp(path.stat().st_mtime).strftime('%d.%m.%Y %H:%M:%S') == item['modified']:
+                        return item['from'], item['to']
+                except OSError:
+                    pass
+        from csv_data import parse_csv
+        try:
+            rows, _ = parse_csv(path.read_bytes(), channel, path.name)
+        except (ValueError, OSError):
+            return None
+        return (min(r['date'] for r in rows), max(r['date'] for r in rows)) if rows else None
+
+    def archive_file(self, path):
+        folder = path.parent / 'archive'
+        folder.mkdir(exist_ok=True)
+        target = folder / (path.stem + '.' + dt.datetime.now().strftime('%Y%m%d-%H%M%S') + path.suffix)
+        path.replace(target)
+        return path.name
 
 
     # -- demo mode ------------------------------------------------------------
