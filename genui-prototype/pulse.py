@@ -2468,7 +2468,7 @@ class Pulse:
         ids = [int(x) for x in re.findall(r'(?<!\d)(\d{2,7})(?!\d)', text)]
         channel = 'success_screen' if re.search(r'экран|success', lower) else 'communication' if re.search(r'пуш|смс|sms|push', lower) else None
         known = {(s['meta']['channel'], s['event']['id']): s['meta']['name'] for s in state['surveys']}
-        survey, missing, options, by_name = None, [], [], False
+        survey, missing, options, by_name, name_hits = None, [], [], False, []
         for ident in ids:
             channels = [c for c in CHANNELS if (c, ident) in known]
             if channels:
@@ -2484,7 +2484,8 @@ class Pulse:
         if not survey and 'channel' not in missing and not ids:
             stems = lambda value: {w[:5] for w in re.findall(r'[а-яa-z]{4,}', value.casefold().replace('ё', 'е'))} - {'покаж', 'недел', 'месяц', 'кварт', 'кажды', 'опрос', 'данны', 'дням', 'пожал', 'показ', 'посмо'}
             asked = stems(text)
-            hits = [(c, i) for (c, i), n in known.items() if asked and asked & stems(n) and (not channel or c == channel)]
+            hits = [(c, i) for (c, i), n in known.items() if asked and any(stem in n.casefold().replace('ё', 'е') for stem in asked) and (not channel or c == channel)]
+            name_hits = hits
             if len(hits) == 1:
                 survey, channel, by_name = hits[0], hits[0][0], True
             elif 1 < len(hits) <= 8:
@@ -2521,6 +2522,10 @@ class Pulse:
                 if clarify and by_name and parsed.get('id') is None:
                     # Правила нашли опрос только по похожему названию, а модель видит несколько вариантов — переспрашиваем.
                     understood.update(id=None, name=None)
+                if parsed.get('candidates') and parsed.get('id') is None:
+                    options = [{'channel': c, 'id': i, 'label': '#' + str(i) + ' · ' + known[(c, i)] + ' · ' + CHANNEL_LABELS[c]} for c, i in parsed['candidates']]
+                elif clarify and not options and name_hits:
+                    options = [{'channel': c, 'id': i, 'label': '#' + str(i) + ' · ' + known[(c, i)] + ' · ' + CHANNEL_LABELS[c]} for c, i in name_hits[:8]]
                 for key in ('channel', 'id', 'grain', 'weeks'):
                     # Явно распознанное правилами (номер опроса, «по неделям», «за 8 недель») важнее догадки модели.
                     if understood[key] is None and parsed.get(key) is not None:
@@ -2554,12 +2559,13 @@ class Pulse:
             'id — только из surveys (сопоставь по номеру или названию; «главный», «общебанковский» — по названию); channel: communication — пуш и СМС, '
             'success_screen — экраны успеха. grain: day — по дням, week — по неделям. weeks — длина периода в неделях от 2 до 13 '
             '(месяц ≈ 5, квартал — 13, полтора месяца ≈ 6). Если параметр не следует из запроса — null, не угадывай. '
-            'clarify — вопрос, если запрос неоднозначен (например, подходят несколько опросов), иначе null. Ничего не вычисляй.',
+            'clarify — вопрос, если запрос неоднозначен (например, подходят несколько опросов), иначе null. '
+            'Если подходят несколько опросов, верни id=null и "candidates":[int,…] — до 8 номеров из surveys. Ничего не вычисляй.',
             {'userQuery': text, 'surveys': surveys}, text)
         if not isinstance(result, dict):
             raise ValueError('Ответ модели не соответствует формату.')
         allowed = {(s['channel'], s['id']) for s in surveys}
-        out = {'id': None, 'channel': None, 'grain': None, 'weeks': None, 'clarify': None}
+        out = {'id': None, 'channel': None, 'grain': None, 'weeks': None, 'clarify': None, 'candidates': []}
         ident, channel = result.get('id'), result.get('channel')
         if type(ident) is int:
             matches = [c for c, i in allowed if i == ident]
@@ -2579,6 +2585,14 @@ class Pulse:
             out['weeks'] = result['weeks']
         if isinstance(result.get('clarify'), str) and result['clarify'].strip():
             out['clarify'] = result['clarify'].strip()[:200]
+        if isinstance(result.get('candidates'), list):
+            # Кандидаты — только опросы из переданного справочника; в каком канале — по справочнику.
+            picked = []
+            for value in result['candidates'][:8]:
+                for key in sorted(allowed):
+                    if type(value) is int and key[1] == value and key not in picked:
+                        picked.append(key)
+            out['candidates'] = picked
         return out
 
     def csi_explore(self, request):

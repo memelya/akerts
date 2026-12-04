@@ -1080,20 +1080,33 @@ function create(main){
   host.replaceChildren();const u={...r.understood},card=el('section','pulse-card ex-confirm');
   card.append(el('h3','',r.missing.length?'Уточните, пожалуйста':'Поняла так'));
   if(r.clarify)card.append(el('p','ex-clarify',r.clarify));
+  // Варианты опроса кнопками: нажатие подставляет опрос и канал.
+  const choices=el('div','ex-choices');choices.setAttribute('role','group');choices.setAttribute('aria-label','Выберите опрос');
   card.append(el('p','ex-source','Запрос разобран: '+(r.source||'правила')+(r.modelError?' · GigaCode не ответил, использованы правила: '+r.modelError:'')));
   const grid=el('div','ex-fields');
   const field=(label,control,missing)=>{const f=el('label','ex-field'+(missing?' is-missing':''));f.append(el('span','',label+(missing?' · уточните':'')),control);grid.append(f);return f;};
   const survey=el('input');survey.type='number';survey.min='1';survey.value=u.id??'';survey.placeholder='номер';
   const channel=el('select');channel.add(new Option('Пуш + СМС','communication'));channel.add(new Option('Экран успеха','success_screen'));channel.value=u.channel||'communication';
-  if(r.options?.length){channel.replaceChildren(new Option('выберите канал',''));for(const o of r.options)channel.add(new Option(o.label,o.channel));channel.value='';}
+  if(r.options?.length&&r.missing.includes('channel')&&r.options.every(o=>o.id===r.options[0].id)){channel.replaceChildren(new Option('выберите канал',''));for(const o of r.options)channel.add(new Option(o.label,o.channel));channel.value='';}
   const grain=el('select');grain.add(new Option('выберите','') );grain.add(new Option('по неделям','week'));grain.add(new Option('по дням','day'));grain.value=u.grain||'';
   const weeks=el('select');weeks.add(new Option('выберите',''));for(const [v,l] of [[4,'4 недели'],[8,'8 недель'],[13,'13 недель (квартал)']])weeks.add(new Option(l,v));
   if(u.weeks&&![4,8,13].includes(u.weeks))weeks.add(new Option(u.weeks+' нед.',u.weeks));weeks.value=u.weeks?String(u.weeks):'';
-  field('Опрос'+(u.name?' · '+u.name:''),survey,r.missing.includes('survey'));field('Канал',channel,r.missing.includes('channel'));field('Разбивка',grain,r.missing.includes('grain'));field('Период',weeks,r.missing.includes('weeks'));
+  const surveyField=field('Опрос'+(u.name?' · '+u.name:''),survey,r.missing.includes('survey'));field('Канал',channel,r.missing.includes('channel'));field('Разбивка',grain,r.missing.includes('grain'));field('Период',weeks,r.missing.includes('weeks'));
   const summary=el('p','ex-summary'),build=button('Верно, строить',null,'pulse-btn accent');
   const sync=()=>{const ok=survey.value&&channel.value&&grain.value&&weeks.value;build.disabled=!ok;
+   for(const c of [survey,channel,grain,weeks]){const f=c.closest('.ex-field');if(f&&c.value&&f.classList.contains('is-missing')){f.classList.remove('is-missing');const l=f.querySelector('span');l.textContent=l.textContent.replace(' · уточните','');}}
    summary.textContent=ok?'CSI опроса #'+survey.value+(u.name&&+survey.value===u.id?' «'+u.name+'»':'')+' ('+(channel.value==='success_screen'?'экран успеха':'пуш + СМС')+') '+(grain.value==='day'?'по дням':'по неделям')+' за '+weeks.options[weeks.selectedIndex].text+', с числом оценок для сверки. Если CSI заметно изменился — проверю поток опроса и найду дату перелома.':'Заполните выделенные поля, чтобы построить.';};
-  for(const c of [survey,channel,grain,weeks])c.oninput=c.onchange=sync;sync();
+  for(const c of [survey,channel,grain,weeks])c.oninput=c.onchange=sync;
+  if(r.options?.length&&(u.id==null||r.missing.includes('channel'))){
+   choices.append(el('span','ex-choices-label','Выберите опрос:'));
+   for(const o of r.options){const b=button(o.label,()=>{
+     if(![...channel.options].some(x=>x.value===o.channel)){channel.replaceChildren();channel.add(new Option('Пуш + СМС','communication'));channel.add(new Option('Экран успеха','success_screen'));}
+     survey.value=o.id;channel.value=o.channel;u.id=o.id;u.name=o.label.split(' · ')[1]||null;
+     surveyField.classList.remove('is-missing');surveyField.querySelector('span').textContent='Опрос · '+(u.name||'');channel.closest('.ex-field').classList.remove('is-missing');
+     for(const x of choices.querySelectorAll('.ex-choice'))x.setAttribute('aria-pressed',String(x===b));sync();
+     (grain.value?weeks.value?build:weeks:grain).focus();},'ex-choice');b.setAttribute('aria-pressed','false');choices.append(b);}
+   card.insertBefore(choices,card.querySelector('.ex-source'));}
+  sync();
   build.onclick=()=>busy(build,line,async()=>{const res=await post({action:'csi-explore',channel:channel.value,id:Number(survey.value),grain:grain.value,weeks:Number(weeks.value)});line.textContent='';renderExploreResult(out,res);out.scrollIntoView({behavior:'smooth',block:'start'});});
   card.append(grid,summary,(()=>{const row=el('div','pulse-row');row.append(build);return row;})());host.append(card);
  }
