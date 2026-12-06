@@ -174,6 +174,12 @@ class AnalyticsStore:
             where,args=self._selection(db,revision,keys,start,end)
             return [dict(row) for row in db.execute("SELECT survey_id,date,status,SUM(events) events,SUM(sends) sends,SUM(answers) answers FROM records WHERE "+where+" AND grain='day' AND channel='communication' GROUP BY survey_id,date,status",args)]
 
+    def rating_days(self,revision,keys,start=None,end=None):
+        """Число оценок 1–5 по дням: распределение оценок для разбора CSI."""
+        with self.connect() as db:
+            where,args=self._selection(db,revision,keys,start,end)
+            return [dict(row) for row in db.execute("SELECT date,CAST(csi AS INTEGER) rating,SUM(events) votes FROM records WHERE "+where+" AND grain='day' AND csi BETWEEN 1 AND 5 GROUP BY date,CAST(csi AS INTEGER)",args)]
+
     def monitoring_records(self,revision,keys,start,end):
         with self.connect() as db:
             where,args=self._selection(db,revision,keys,start,end)

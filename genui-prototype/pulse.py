@@ -2736,6 +2736,124 @@ class Pulse:
                           'Поток — средние в день до и после переломной точки; изменение от 10% по событиям, отправкам или ответам. '
                           'События банка — из календаря событий, ±3 дня от переломной точки.'}
 
+    # -- подробный разбор одного опроса (вкладка «Опрос»): всё, что можно проверить самостоятельно -------------
+    def survey_deep(self, request):
+        """Полный разбор опроса за последний месяц и прошлый полный месяц: дни, недели (календарные, неполная
+        неделя сравнивается по средним в день и с теми же днями прошлой недели), месяц к месяцу и к плану,
+        распределение оценок 1–5, воронка и статусы отсечек, события календаря. Все числа — суммы платформы."""
+        state, revision = self.snapshot()
+        channel = request.get('channel') or 'communication'
+        ident = request.get('id')
+        tops = [{'channel': s['meta']['channel'], 'id': s['event']['id'], 'name': s['meta']['name']} for s in state['surveys'] if s['event'].get('isTop')]
+        tops.sort(key=lambda x: (x['id'] != 1007, x['channel'] != 'communication', x['id']))
+        if ident is None:
+            if not tops:
+                raise ValueError('В справочнике нет топ-опросов. Укажите номер опроса.')
+            channel, ident = tops[0]['channel'], tops[0]['id']
+        if channel not in CHANNELS or type(ident) is not int:
+            raise ValueError('Укажите канал и номер опроса.')
+        selected = self.surveys(state, channel, ident)
+        if not selected:
+            raise ValueError('Опрос #' + str(ident) + ' не найден в канале «' + CHANNEL_LABELS[channel] + '».')
+        meta, keys = selected[0]['meta'], [(channel, ident)]
+        latest = self.last_day(revision, keys)
+        if not latest:
+            raise ValueError('Для опроса #' + str(ident) + ' нет дневных строк.')
+        end = dt.date.fromisoformat(latest)
+        month_start = end.replace(day=1)
+        prev_end = month_start - dt.timedelta(days=1)
+        prev_start = prev_end.replace(day=1)
+        first = min(prev_start - dt.timedelta(days=prev_start.weekday()), end - dt.timedelta(days=37))
+        rows = self.daily(revision, keys, first.isoformat(), latest)
+        fields = ('events', 'stop', 'contactPolicy', 'sends', 'answers', 'csiWeight', 'csiSample')
+        days = defaultdict(lambda: dict.fromkeys(fields, 0))
+        has = set()
+        for row in rows:
+            has.add(row['date'])
+            for f in fields:
+                days[row['date']][f] += row.get(f) or 0
+        ratings = defaultdict(lambda: [0] * 5)
+        for row in self.engine.store.rating_days(revision, keys, first.isoformat(), latest):
+            if row['rating'] and 1 <= row['rating'] <= 5:
+                ratings[row['date']][row['rating'] - 1] += row['votes'] or 0
+        def agg(a, b):
+            out, n, d = dict.fromkeys(fields, 0), 0, a
+            dist = [0] * 5
+            while d <= b:
+                iso = d.isoformat()
+                if iso in has:
+                    n += 1
+                    for f in fields:
+                        out[f] += days[iso][f]
+                    dist = [x + y for x, y in zip(dist, ratings.get(iso, [0] * 5))]
+                d += dt.timedelta(days=1)
+            out['days'], out['calendarDays'], out['ratings'] = n, (b - a).days + 1, dist
+            out['csi'] = round(out['csiWeight'] / out['csiSample'], 2) if out['csiSample'] else None
+            out['conversion'] = round(out['answers'] / out['sends'] * 100, 2) if out['sends'] else None
+            return out
+        # По дням: последние 31 день; сравнение — с тем же днём прошлой недели.
+        daily = []
+        for i in range(30, -1, -1):
+            d = end - dt.timedelta(days=i)
+            cur, prev = agg(d, d), agg(d - dt.timedelta(days=7), d - dt.timedelta(days=7))
+            daily.append(dict(cur, date=d.isoformat(), weekday=d.weekday(), hasRows=d.isoformat() in has, holiday=day_type(d) == 6 and d.weekday() != 6,
+                              prevWeek={k: prev[k] for k in ('events', 'sends', 'answers', 'csi')} if prev['days'] else None))
+        # Недели: календарные (пн–вс) от недели с 1-м числом прошлого месяца до последней даты.
+        weeks, w = [], prev_start - dt.timedelta(days=prev_start.weekday())
+        while w <= end:
+            last = min(w + dt.timedelta(days=6), end)
+            cur = agg(w, last)
+            item = dict(cur, **{'from': w.isoformat(), 'to': last.isoformat(), 'partial': last < w + dt.timedelta(days=6),
+                                'month': 'current' if last >= month_start else 'previous'})
+            if item['partial']:
+                same = agg(w - dt.timedelta(days=7), last - dt.timedelta(days=7))
+                item['sameDaysPrev'] = dict(same, **{'from': (w - dt.timedelta(days=7)).isoformat(), 'to': (last - dt.timedelta(days=7)).isoformat()})
+            weeks.append(item)
+            w += dt.timedelta(days=7)
+        # Месяцы: текущий с начала, те же дни прошлого месяца (с ожиданием по дням недели), прошлый полный.
+        windows = month_windows(end)
+        cur_m, same_prev, full_prev = agg(month_start, end), agg(*windows['prev']), agg(prev_start, prev_end)
+        by_type = {f: defaultdict(float) for f in ('sends', 'answers', 'events')}
+        d = windows['prev'][0]
+        while d <= windows['prev'][1]:
+            if d.isoformat() in has:
+                for f in by_type:
+                    by_type[f][day_type(d)] += days[d.isoformat()][f]
+            d += dt.timedelta(days=1)
+        expected = {f: round(expected_by_days(by_type[f], type_days(*windows['prev']), type_days(month_start, end))) for f in by_type}
+        plan = meta.get('plan')
+        month_len = calendar.monthrange(end.year, end.month)[1]
+        elapsed = (end - month_start).days + 1
+        months = {'current': dict(cur_m, **{'from': month_start.isoformat(), 'to': end.isoformat()}),
+                  'samePrev': dict(same_prev, **{'from': windows['prev'][0].isoformat(), 'to': windows['prev'][1].isoformat()}),
+                  'fullPrev': dict(full_prev, **{'from': prev_start.isoformat(), 'to': prev_end.isoformat()}),
+                  'expected': expected, 'plan': plan, 'planToDate': round(plan * elapsed / month_len) if plan else None,
+                  'forecast': round(cur_m['answers'] / elapsed * month_len) if elapsed else None, 'monthDays': month_len, 'elapsed': elapsed}
+        # Статусы отсечек (пуш + СМС): прошлый полный месяц и текущий, доля от событий.
+        statuses = []
+        if channel == 'communication':
+            names = self.engine.baseline.get('statusDescriptions') or {}
+            acc = defaultdict(lambda: [0, 0])
+            for row in self.engine.store.status_days(revision, keys, prev_start.isoformat(), latest):
+                side = 1 if row['date'] >= month_start.isoformat() else 0
+                acc[str(row['status'])][side] += row['events'] or 0
+            totals = [sum(v[0] for v in acc.values()), sum(v[1] for v in acc.values())]
+            for code, (a, b) in sorted(acc.items(), key=lambda kv: -(kv[1][0] + kv[1][1]))[:10]:
+                statuses.append({'status': code, 'name': names.get(code) if isinstance(names.get(code), str) else (names.get(code) or {}).get('name') if isinstance(names.get(code), dict) else None,
+                                 'prev': a, 'current': b, 'prevShare': round(a / totals[0] * 100, 1) if totals[0] else None,
+                                 'currentShare': round(b / totals[1] * 100, 1) if totals[1] else None})
+        products = {p.casefold() for p in meta.get('products', [])}
+        marks = [m for m in self.calendar_marks() if m['date'] >= first.isoformat() and (ident in (m.get('ids') or []) or (not m.get('ids')
+                 and (not m.get('channel') or m['channel'] == channel) and (not m.get('product') or m['product'].casefold() in products)))]
+        notice = self.completeness(revision)
+        return {'channel': channel, 'channelLabel': CHANNEL_LABELS[channel], 'id': ident, 'name': meta['name'], 'products': meta.get('products', []),
+                'top': bool(selected[0]['event'].get('isTop')), 'through': latest, 'notice': notice if notice and notice['date'] > latest else None,
+                'daily': daily, 'weeks': weeks, 'months': months, 'statuses': statuses, 'marks': marks, 'tops': tops[:20],
+                'method': 'Дни — последний 31 день по дату выгрузки, сравнение с тем же днём прошлой недели. Недели — календарные (пн–вс) '
+                          'с недели 1-го числа прошлого месяца; неполная неделя сравнивается по средним в день и с теми же днями прошлой недели. '
+                          'Месяц — с начала месяца к тем же дням прошлого (ожидание с поправкой на дни недели и праздники) и к прошлому полному месяцу. '
+                          'CSI — средневзвешенный по оценкам 1–5, до сотых. План — из справочника опросов.'}
+
     def survey_check(self, request):
         """Проверки одного опроса за последние две недели (неделя = 7 дней по последнюю дату выгрузки).
         Каждая проверка возвращает правило, факт и итог: ok / attention / problem / na."""
@@ -3497,6 +3615,8 @@ class Pulse:
             return self.journal_add(request)
         if action == 'report-draft':
             return self.report_draft(request)
+        if action == 'survey-deep':
+            return self.survey_deep(request)
         if action == 'csi-parse':
             return self.csi_parse(request)
         if action == 'csi-explore':

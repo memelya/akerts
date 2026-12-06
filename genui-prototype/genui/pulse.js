@@ -122,14 +122,15 @@ function create(main){
  const meta=el('p','pulse-muted'),status=el('p','pulse-status');status.setAttribute('role','status');
  const refresh=button('Пересчитать',()=>load(true),'pulse-btn ghost');
  const tabs=el('div','pulse-tabs');tabs.setAttribute('role','tablist');
- const panels={brief:el('div','pulse-panel'),explore:el('div','pulse-panel'),canvas:el('div','pulse-panel'),portfolio:el('div','pulse-panel'),compare:el('div','pulse-panel'),skills:el('div','pulse-panel'),effect:el('div','pulse-panel'),whatif:el('div','pulse-panel'),memory:el('div','pulse-panel'),meeting:el('div','pulse-panel')};
- const tabNames={brief:'Брифинг',explore:'Исследование CSI',canvas:'Холсты',portfolio:'Портфель групп',compare:'Сравнение',whatif:'Что если',skills:'Скилы',memory:'Память',meeting:'Встреча в один клик',effect:'Эффект'};
+ const panels={brief:el('div','pulse-panel'),survey:el('div','pulse-panel'),explore:el('div','pulse-panel'),canvas:el('div','pulse-panel'),portfolio:el('div','pulse-panel'),compare:el('div','pulse-panel'),skills:el('div','pulse-panel'),effect:el('div','pulse-panel'),whatif:el('div','pulse-panel'),memory:el('div','pulse-panel'),meeting:el('div','pulse-panel')};
+ const tabNames={brief:'Брифинг',survey:'Опрос 1007',explore:'Исследование CSI',canvas:'Холсты',portfolio:'Портфель групп',compare:'Сравнение',whatif:'Что если',skills:'Скилы',memory:'Память',meeting:'Встреча в один клик',effect:'Эффект'};
  for(const [key,name] of Object.entries(tabNames)){const t=button(name,()=>select(key),'pulse-tab');t.setAttribute('role','tab');t.dataset.tab=key;tabs.append(t);}
  const showButton=button('Режим показа',()=>showMode(),'pulse-btn accent'),mailButton=button('Бриф письмом',e=>busy(e.target,status,async()=>{select('meeting');await renderMeetingForm();panels.meeting.querySelector('.pulse-btn.accent')?.click();status.textContent='Черновик собран. Выгрузите его кнопкой «Письмо (.eml)» или «Скачать PPTX».';}),'pulse-btn ghost'),demoReset=button('Сбросить демо',e=>{if(!confirm('Вернуть демо в исходное состояние? Заметки и резюме демо будут очищены.'))return;busy(e.target,status,async()=>{brief=await post({action:'demo-reset'});panels.compare.replaceChildren();panels.whatif.replaceChildren();panels.meeting.replaceChildren();renderBrief();status.textContent='Демо возвращено в исходное состояние.';});},'pulse-btn ghost'),demoBadge=el('span','pulse-tag warn','ДЕМО-ДАННЫЕ');demoReset.hidden=demoBadge.hidden=true;
  const headText=el('div'),tools=el('div','pulse-row pulse-tools');headText.append(title,meta);tools.append(demoBadge,showButton,mailButton,refresh,demoReset);header.append(headText,tools);
  page.append(header,status,tabs,...Object.values(panels));
  function select(key){tab=key;for(const t of tabs.children){const on=t.dataset.tab===key;t.classList.toggle('active',on);t.setAttribute('aria-selected',String(on));}for(const [k,p] of Object.entries(panels))p.hidden=k!==key;
   if(key==='explore'&&!panels.explore.childElementCount)renderExplore();
+  if(key==='survey'&&!panels.survey.childElementCount)renderSurveyDeep({});
   if(key==='memory')renderMemory();if(key==='canvas')renderCanvas();if(key==='portfolio')renderPortfolio();if(key==='skills')renderSkills();if(key==='effect')renderEffect();if(key==='compare'&&!panels.compare.childElementCount)renderCompare();if(key==='meeting'&&!panels.meeting.childElementCount)renderMeetingForm();if(key==='whatif'&&!panels.whatif.childElementCount)renderWhatIf();}
 
  async function ensureCatalog(){if(!catalog){try{catalog=await post({action:'catalog'});}catch{catalog={surveys:[],products:[]};}}return catalog;}
@@ -1063,6 +1064,102 @@ function create(main){
   box.append(el('span','pm-label',monthName(meta.month).split(' ')[0]+' по дням'),strip,legend);
   if(!bad)box.classList.add('is-clean');
   return box;
+ }
+ /* --- подробный разбор опроса: дни, недели, месяцы, оценки, воронка, статусы, проверки --- */
+ const tsvCopy=async(rows,line)=>{try{await navigator.clipboard.writeText(rows.map(r=>r.join('\t')).join('\n'));line.textContent='Таблица скопирована: вставьте в Excel.';}catch{line.textContent='Не удалось скопировать: выделите таблицу вручную.';}};
+ const sgn=(v,suffix='%',digits=df)=>v==null||!Number.isFinite(v)?'—':(v>0?'+':v<0?'−':'±')+digits.format(Math.abs(v))+suffix;
+ const toneOf=(v,kind='count')=>v==null?'':kind==='csi'?(v<=-.05?'bad':v>=.05?'good':''):kind==='rate'?(v<=-.3?'bad':v<=-.15?'warn':v>=.3?'good':''):(v<=-10?'bad':v<=-5?'warn':v>=5?'good':'');
+ function deepTable(head,rows,cls){const t=el('table','pulse-table dp-table '+(cls||'')),h=el('tr');head.forEach(x=>h.append(el('th','',x)));t.append(h);for(const r of rows)t.append(r);const w=el('div','pulse-table-wrap');w.append(t);return w;}
+ function deepCell(text,cls,sub){const td=el('td',cls||'',text);if(sub)td.append(el('small','dp-sub',sub));return td;}
+ function copyRow(getRows){const row=el('div','pulse-row dp-copy'),line=el('span','pulse-status');line.setAttribute('role','status');row.append(button('Скопировать для Excel',()=>tsvCopy(getRows(),line),'pulse-btn ghost'),line);return row;}
+ async function renderSurveyDeep(params){
+  const host=panels.survey;host.replaceChildren(el('p','pulse-muted','Собираем разбор опроса…'));
+  let r;try{r=await post({action:'survey-deep',...params});}catch(e){host.replaceChildren(el('p','pulse-status is-error',e.message));return;}
+  host.replaceChildren();const tabBtn=[...tabs.children].find(t=>t.dataset.tab==='survey');if(tabBtn)tabBtn.textContent='Опрос '+r.id;
+  const screen=r.channel==='success_screen',sendsName=screen?'Показы':'Отправки',num=v=>v==null?'—':nf.format(Math.round(v)),dec=v=>v==null?'—':cf.format(v),pct=v=>v==null?'—':cf.format(v)+'%';
+  const avg=(x,f)=>x&&x.days?x[f]/x.days:null,chg=(a,b)=>a==null||b==null||!b?null:(a-b)/b*100;
+  // Заголовок и выбор опроса
+  const head=el('div','dp-head');head.append(el('h2','','#'+r.id+' «'+r.name+'»'),el('p','pulse-muted',r.channelLabel+(r.products?.length?' · '+r.products.join(', '):'')+' · данные по '+dateLabel(r.through)+(r.top?' · топ-опрос':'')));
+  const pick=el('div','dp-pick');for(const t of r.tops.slice(0,8)){const b=button('#'+t.id+' '+t.name,()=>renderSurveyDeep({channel:t.channel,id:t.id}),'ex-choice');b.setAttribute('aria-pressed',String(t.id===r.id&&t.channel===r.channel));pick.append(b);}
+  const other=el('form','dp-other'),idIn=el('input');idIn.type='number';idIn.placeholder='другой опрос';idIn.setAttribute('aria-label','Номер опроса');const ch=el('select');ch.add(new Option('Пуш + СМС','communication'));ch.add(new Option('Экран успеха','success_screen'));ch.value=r.channel;
+  const go=button('Открыть');go.type='submit';other.append(idIn,ch,go);other.onsubmit=e=>{e.preventDefault();if(idIn.value)renderSurveyDeep({channel:ch.value,id:Number(idIn.value)});};
+  pick.append(other);head.append(pick);host.append(head);
+  if(r.notice)host.append(el('p','po-notice',r.notice.text));
+  const days=r.daily,last=[...days].reverse().find(x=>x.hasRows)||days.at(-1),weeks=r.weeks,curW=weeks.at(-1),prevW=weeks.at(-2),M=r.months;
+  // 1. Сводка
+  const s1=el('section','pulse-section dp-sec');s1.append(el('h3','','Сводка'));
+  const tiles=el('div','pc-kpis');
+  const tile=(name,val,sub,tone)=>{const k=el('div','pc-kpi');k.append(el('span','pc-kpi-name',name),el('b','',val),el('small',tone||'',sub));tiles.append(k);};
+  const lastCh=last.prevWeek?chg(last.answers,last.prevWeek.answers):null,lastS=last.prevWeek?chg(last.sends,last.prevWeek.sends):null;
+  tile('Ответы за '+dateLabel(last.date),num(last.answers),'к '+dateLabel(new Date(Date.parse(last.date)-7*864e5).toISOString().slice(0,10))+': '+sgn(lastCh),toneOf(lastCh));
+  tile(sendsName+' за '+dateLabel(last.date),num(last.sends),'к тому же дню прошлой недели: '+sgn(lastS),toneOf(lastS));
+  const wCsi=curW.partial&&curW.sameDaysPrev?curW.sameDaysPrev.csi:prevW?.csi;
+  tile('CSI недели '+spanLabel(curW.from,curW.to),dec(curW.csi),(curW.partial?'неполная, к тем же дням прошлой: ':'к прошлой неделе: ')+(curW.csi!=null&&wCsi!=null?sgn(curW.csi-wCsi,'',cf):'—')+' · оценок '+num(curW.csiSample),toneOf(curW.csi!=null&&wCsi!=null?curW.csi-wCsi:null,'csi'));
+  const mCh=chg(M.current.answers,M.expected.answers);
+  tile('Ответы с начала месяца',num(M.current.answers),'ожидалось по дням недели '+num(M.expected.answers)+': '+sgn(mCh),toneOf(mCh));
+  if(M.plan)tile('План ответов на месяц',num(M.plan),'к '+dateLabel(r.through)+' '+num(M.planToDate)+' · выполнение '+Math.round(M.current.answers/M.planToDate*100)+'% · прогноз '+num(M.forecast),M.forecast<M.plan?'bad':'good');
+  tile('CSI месяца',dec(M.current.csi),'прошлый месяц: '+dec(M.fullPrev.csi)+' ('+(M.current.csi!=null&&M.fullPrev.csi!=null?sgn(M.current.csi-M.fullPrev.csi,'',cf):'—')+')',toneOf(M.current.csi!=null&&M.fullPrev.csi!=null?M.current.csi-M.fullPrev.csi:null,'csi'));
+  s1.append(tiles);host.append(s1);
+  // 2. По дням за последний месяц
+  const s2=el('section','pulse-section dp-sec');s2.append(el('h3','','По дням · '+spanLabel(days[0].date,days.at(-1).date)));
+  const charts=el('div','dp-charts'),marks=r.marks;
+  for(const [title,f,fmt_] of [[sendsName,'sends',v=>nf.format(v)],['Ответы','answers',v=>nf.format(v)],['CSI','csi',v=>cf.format(v)]]){const pts=days.filter(x=>x.hasRows&&x[f]!=null).map(x=>[x.date,x[f]]);if(pts.length<2)continue;const c=el('div');c.append(el('h4','pc-chart-title',title+' по дням'));chartHostWidth=380;c.append(lineChart({series:[{points:pts,cls:'primary',zeroless:f==='csi'}],height:130,format:fmt_,label:title+' по дням',events:marks}));chartHostWidth=null;charts.append(c);}
+  s2.append(charts);
+  const dRows=[],dTsv=[['Дата','День','События',...(screen?[]:['Стоп-листы','Политика']),sendsName,'Ответы','Конверсия, %','CSI','Оценок','Ответы к тому же дню прошлой недели, %']];
+  for(const x of [...days].reverse()){const tr=el('tr',(x.weekday>=5||x.holiday?'is-weekend':'')+(x.hasRows?'':' is-none')),dc=x.prevWeek?chg(x.answers,x.prevWeek.answers):null;
+   tr.append(el('th','',dateLabel(x.date)),el('td','',['пн','вт','ср','чт','пт','сб','вс'][x.weekday]+(x.holiday?' · праздн.':'')));
+   if(!x.hasRows){tr.append(el('td','dp-nodata','нет строк в выгрузке'));tr.lastChild.colSpan=screen?7:9;dRows.push(tr);dTsv.push([x.date,'','нет данных']);continue;}
+   tr.append(deepCell(num(x.events)));if(!screen)tr.append(deepCell(num(x.stop)),deepCell(num(x.contactPolicy)));
+   tr.append(deepCell(num(x.sends)),deepCell(num(x.answers)),deepCell(pct(x.conversion)),deepCell(dec(x.csi)),deepCell(num(x.csiSample)),deepCell(sgn(dc),toneOf(dc),x.prevWeek?'было '+num(x.prevWeek.answers):''));
+   dRows.push(tr);dTsv.push([x.date,['пн','вт','ср','чт','пт','сб','вс'][x.weekday],x.events,...(screen?[]:[x.stop,x.contactPolicy]),x.sends,x.answers,x.conversion==null?'':String(x.conversion).replace('.',','),x.csi==null?'':String(x.csi).replace('.',','),x.csiSample,dc==null?'':dc.toFixed(1).replace('.',',')]);}
+  const dTable=deepTable(['Дата','День','События',...(screen?[]:['Стоп-листы','Политика']),sendsName,'Ответы','Конверсия','CSI','Оценок','Ответы к пр. неделе'],dRows);
+  const dWrap=el('details','dp-more');dWrap.open=true;dWrap.append(el('summary','','Таблица по дням'),dTable,copyRow(()=>dTsv));s2.append(dWrap);host.append(s2);
+  // 3. Неделя к неделе
+  const s3=el('section','pulse-section dp-sec');s3.append(el('h3','','Неделя к неделе · прошлый месяц и текущий'),el('p','pulse-muted','Сравнение по средним в день, чтобы неполная неделя сравнивалась честно. Для неполной недели — ещё и те же дни прошлой недели.'));
+  const maxA=Math.max(1,...weeks.map(w=>avg(w,'answers')||0)),bars=el('div','dp-wbars');
+  const wRows=[],wTsv=[['Неделя','Дней с данными','Ответы','Ответы в день','К пред. неделе, %',sendsName+' в день','Конверсия, %','CSI','CSI к пред.','Оценок']];let month=null,prevWeek=null;
+  for(const w of weeks){
+   const label=monthName((w.month==='current'?r.months.current.from:r.months.fullPrev.from)).split(' ')[0];
+   if(w.month!==month){month=w.month;const tr=el('tr','dp-group');const th=el('th','',w.month==='current'?'Текущий месяц · '+label:'Прошлый месяц · '+label);th.colSpan=10;tr.append(th);wRows.push(tr);}
+   const a=avg(w,'answers'),pa=prevWeek?avg(prevWeek,'answers'):null,dA=chg(a,pa),dCsi=w.csi!=null&&prevWeek?.csi!=null?w.csi-prevWeek.csi:null;
+   const tr=el('tr',w.partial?'dp-partial':'');tr.append(el('th','',spanLabel(w.from,w.to)+(w.partial?' · неполная':'')),deepCell(w.days+' из 7'),deepCell(num(w.answers)),deepCell(num(a)),deepCell(sgn(dA),toneOf(dA)),deepCell(num(avg(w,'sends'))),deepCell(pct(w.conversion)),deepCell(dec(w.csi)),deepCell(sgn(dCsi,'',cf),toneOf(dCsi,'csi')),deepCell(num(w.csiSample)));wRows.push(tr);
+   wTsv.push([w.from+'—'+w.to,w.days,w.answers,a==null?'':a.toFixed(1).replace('.',','),dA==null?'':dA.toFixed(1).replace('.',','),avg(w,'sends')==null?'':avg(w,'sends').toFixed(1).replace('.',','),w.conversion==null?'':String(w.conversion).replace('.',','),w.csi==null?'':String(w.csi).replace('.',','),dCsi==null?'':dCsi.toFixed(2).replace('.',','),w.csiSample]);
+   if(w.partial&&w.sameDaysPrev){const sp=w.sameDaysPrev,c1=chg(w.answers,sp.answers),c2=w.csi!=null&&sp.csi!=null?w.csi-sp.csi:null;const tr2=el('tr','dp-same');const th=el('th','','↳ те же дни прошлой недели · '+spanLabel(sp.from,sp.to));tr2.append(th,deepCell(sp.days+' дн.'),deepCell(num(sp.answers),'', 'сейчас '+num(w.answers)),deepCell(num(avg(sp,'answers'))),deepCell(sgn(c1),toneOf(c1),'ответы за те же дни'),deepCell(num(avg(sp,'sends'))),deepCell(pct(sp.conversion)),deepCell(dec(sp.csi)),deepCell(sgn(c2,'',cf),toneOf(c2,'csi')),deepCell(num(sp.csiSample)));wRows.push(tr2);}
+   const b=el('div','dp-wbar'+(w.partial?' is-partial':'')),fill=el('i');fill.style.width=Math.max(2,(a||0)/maxA*100)+'%';const track=el('span','dp-track');track.append(fill);
+   b.append(el('span','dp-wlabel',spanLabel(w.from,w.to)+(w.partial?' *':'')),track,el('span','dp-wval',num(a)+' в день'),el('span','dp-wcsi','CSI '+dec(w.csi)),el('span','dp-wchg '+toneOf(dA),sgn(dA)));bars.append(b);
+   prevWeek=w;}
+  s3.append(el('h4','pc-chart-title','Ответы в день по неделям'),bars,el('p','pulse-muted','* неполная неделя: среднее по дням с данными.'),deepTable(['Неделя','Дней','Ответы','В день','К пред. неделе',sendsName+' в день','Конверсия','CSI','CSI к пред.','Оценок'],wRows),copyRow(()=>wTsv));host.append(s3);
+  // 4. Месяц к месяцу
+  const s4=el('section','pulse-section dp-sec');s4.append(el('h3','','Месяц к месяцу'));
+  const mRows=[],cols=[['Текущий · '+spanLabel(M.current.from,M.current.to),M.current],['Те же дни прошлого · '+spanLabel(M.samePrev.from,M.samePrev.to),M.samePrev],['Прошлый полный · '+spanLabel(M.fullPrev.from,M.fullPrev.to),M.fullPrev]];
+  for(const [label,f,kind] of [['События в день','events'],[sendsName+' в день','sends'],['Ответы в день','answers'],['Конверсия','conversion','rate'],['CSI','csi','csi'],['Оценок','csiSample','total'],['Дней с данными','days','total']]){
+   const tr=el('tr');tr.append(el('th','',label));
+   cols.forEach(([,m],i)=>{const v=kind==='rate'?m.conversion:kind==='csi'?m.csi:kind==='total'?m[f]:avg(m,f);const base=i?null:(kind==='rate'?M.fullPrev.conversion:kind==='csi'?M.fullPrev.csi:kind==='total'?null:avg(M.fullPrev,f));
+    const d=i||base==null||v==null?null:kind==='csi'?v-base:kind==='rate'?v-base:chg(v,base);
+    tr.append(deepCell(kind==='rate'?pct(v):kind==='csi'?dec(v):num(v),i?'':toneOf(d,kind==='csi'?'csi':kind==='rate'?'rate':'count'),i||d==null?'':'к прошлому месяцу '+(kind==='csi'?sgn(d,'',cf):kind==='rate'?sgn(d,' п.п.',cf):sgn(d))));});mRows.push(tr);}
+  const exp=el('tr');exp.append(el('th','','Ожидалось с начала месяца'),deepCell('ответов '+num(M.expected.answers)+' · '+sendsName.toLowerCase()+' '+num(M.expected.sends),'', 'по профилю дней недели прошлого месяца; факт: '+num(M.current.answers)+' ('+sgn(chg(M.current.answers,M.expected.answers))+')'));exp.lastChild.colSpan=3;mRows.push(exp);
+  s4.append(deepTable(['',...cols.map(c=>c[0])],mRows),copyRow(()=>[['Показатель',...cols.map(c=>c[0])],...['events','sends','answers'].map(f=>[f,...cols.map(([,m])=>m[f])]),['csi',...cols.map(([,m])=>m.csi==null?'':String(m.csi).replace('.',','))]]));host.append(s4);
+  // 5. Оценки 1–5 по неделям
+  const s5=el('section','pulse-section dp-sec');s5.append(el('h3','','Оценки 1–5 по неделям'),el('p','pulse-muted','Из каких оценок складывается CSI: доля «1–2» растёт — недовольных больше.'));
+  const rl=el('div','dp-ratings');
+  for(const w of weeks){const tot=w.ratings.reduce((a,b)=>a+b,0);const row=el('div','dp-rrow'),bar=el('span','dp-rbar');
+   w.ratings.forEach((n,i)=>{const seg=el('i','r'+(i+1));seg.style.flexGrow=String(n||0);seg.title=(i+1)+': '+nf.format(n)+(tot?' ('+df.format(n/tot*100)+'%)':'');bar.append(seg);});
+   const low=tot?(w.ratings[0]+w.ratings[1])/tot*100:null;row.append(el('span','dp-wlabel',spanLabel(w.from,w.to)+(w.partial?' *':'')),bar,el('span','dp-rlow','1–2: '+(low==null?'—':df.format(low)+'%')),el('span','dp-wcsi','CSI '+dec(w.csi)));rl.append(row);}
+  const legend=el('div','dp-rlegend');for(let i=1;i<=5;i++){const k=el('span','pm-key');k.append(el('i','dp-sw r'+i),document.createTextNode(String(i)));legend.append(k);}
+  s5.append(rl,legend,copyRow(()=>[['Неделя','1','2','3','4','5','CSI'],...weeks.map(w=>[w.from+'—'+w.to,...w.ratings,w.csi==null?'':String(w.csi).replace('.',',')])]));host.append(s5);
+  // 6. Воронка и статусы отсечек
+  if(!screen&&r.statuses.length){const s6=el('section','pulse-section dp-sec');s6.append(el('h3','','Воронка и статусы отсечек · '+monthName(M.fullPrev.from).split(' ')[0].toLowerCase()+' и текущий месяц'));
+   const sRows=r.statuses.map(x=>{const tr=el('tr'),d=x.currentShare!=null&&x.prevShare!=null?x.currentShare-x.prevShare:null;tr.append(el('th','',x.status+(x.name?' · '+x.name:'')),deepCell(num(x.prev)),deepCell(x.prevShare==null?'—':df.format(x.prevShare)+'%'),deepCell(num(x.current)),deepCell(x.currentShare==null?'—':df.format(x.currentShare)+'%'),deepCell(sgn(d,' п.п.'),d!=null&&Math.abs(d)>=3?'warn':''));return tr;});
+   s6.append(deepTable(['Статус','Прошлый месяц','Доля','Текущий','Доля','Изменение доли'],sRows,'dp-status'),copyRow(()=>[['Статус','Название','Прошлый месяц','Доля','Текущий','Доля'],...r.statuses.map(x=>[x.status,x.name||'',x.prev,x.prevShare,x.current,x.currentShare])]));host.append(s6);}
+  // 7. События календаря
+  const s7=el('section','pulse-section dp-sec');s7.append(el('h3','','События банка из календаря'));
+  if(!r.marks.length)s7.append(el('p','pulse-muted','Связанных событий в календаре за период нет. Добавить событие можно в «Памяти» или в разборе точки на графике.'));
+  for(const m of r.marks){const row=el('div','ex-point');row.append(el('b','',dateLabel(m.date)+(m.to&&m.to!==m.date?'–'+dateLabel(m.to):'')+' · '+m.title),el('span','',m.note||''));s7.append(row);}
+  host.append(s7);
+  // 8. Проверки опроса, сравнение недель по дням, календарь трёх месяцев
+  const s8=el('section','pulse-section dp-sec');s8.append(el('h3','','Проверки опроса, неделя к неделе по дням, календарь'));host.append(s8);
+  surveyCheck(s8,r.channel,r.id);
+  host.append((()=>{const d=el('details','pc-how');d.append(el('summary','','Как считается'),el('p','pulse-muted',r.method));return d;})());
  }
  /* --- исследование CSI: запрос → «как поняла» → CSI → поток опроса → переломные точки и события банка --- */
  const VERDICTS={measurement:['Изменилась выборка опроса','warn'],survey:['Изменилось измерение (анкета/опрос)','warn'],experience:['Похоже на изменение клиентского опыта','bad'],flow:['CSI стабилен, изменился поток опроса','warn'],stable:['Заметных изменений нет','good']};
