@@ -1086,7 +1086,7 @@ function create(main){
   pick.append(other);head.append(pick);host.append(head);
   if(r.notice)host.append(el('p','po-notice',r.notice.text));
   const P=r.partialDay,pd=P?.date,inPeriod=(a,b)=>pd&&pd>=a&&pd<=b,partialTag=' · вкл. неполный '+(pd?dateLabel(pd):'');
-  if(P){const n=el('p','po-notice');n.setAttribute('role','note');n.append(el('b','','Неполный день'),document.createTextNode(dateLabel(pd)+' — выгрузка за этот день неполная'+(P.surveyShare!=null?': у опроса '+P.surveyShare+'% ответов от обычного для этого дня недели':'')+' (в выгрузке в целом — '+P.eventsShare+'% событий, опросов со строками '+P.surveys+' из '+P.usualSurveys+'). День включён во все показатели ниже с теми данными, что есть, и помечен «неполный»: значения за него и сравнения с ним занижены. Правила сигналов в брифинге его не учитывают.'));host.append(n);}
+  if(P){const n=el('p','po-notice');n.setAttribute('role','note');n.append(el('b','','Неполный день'),document.createTextNode(dateLabel(pd)+' — выгрузка за этот день неполная'+(P.noRows?': строк по этому опросу за этот день в выгрузке нет':P.surveyShare!=null?': у опроса '+P.surveyShare+'% ответов от обычного для этого дня недели':'')+' (в выгрузке в целом — '+P.eventsShare+'% событий, опросов со строками '+P.surveys+' из '+P.usualSurveys+'). День включён во все показатели ниже с теми данными, что есть, и помечен «неполный»: значения за него и сравнения с ним занижены. Правила сигналов в брифинге его не учитывают.'));host.append(n);}
   const days=r.daily,last=[...days].reverse().find(x=>x.hasRows)||days.at(-1),weeks=r.weeks,curW=weeks.at(-1),prevW=weeks.at(-2),M=r.months;
   // 1. Сводка
   const s1=el('section','pulse-section dp-sec');s1.append(el('h3','','Сводка'));

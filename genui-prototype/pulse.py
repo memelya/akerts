@@ -2766,7 +2766,11 @@ class Pulse:
         partial = None
         if notice and raw_latest and raw_latest == notice['date'] and raw_latest > latest:
             latest, partial = raw_latest, {'date': raw_latest, 'eventsShare': notice['eventsShare'], 'surveys': notice['surveys'],
-                                           'usualSurveys': notice['usualSurveys']}
+                                           'usualSurveys': notice['usualSurveys'], 'noRows': False}
+        elif notice and raw_latest and raw_latest == notice['through'] and notice['date'] > raw_latest:
+            # В неполной выгрузке за последний день строк по этому опросу нет вовсе: день всё равно показываем, пустым и с пометкой.
+            latest, partial = notice['date'], {'date': notice['date'], 'eventsShare': notice['eventsShare'], 'surveys': notice['surveys'],
+                                               'usualSurveys': notice['usualSurveys'], 'noRows': True}
         end = dt.date.fromisoformat(latest)
         month_start = end.replace(day=1)
         prev_end = month_start - dt.timedelta(days=1)
