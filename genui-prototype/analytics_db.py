@@ -10,6 +10,14 @@ from pathlib import Path
 from csv_data import DataError,record_key
 
 SCHEMA=1
+_SAFE=re.compile(r'[^"\\\x00-\x1f]*')
+def row_key(row):
+    """Ключ строки — та же строка, что encoded(record_key(row)), но без общего JSON-кодировщика (в разы быстрее).
+    Если в статусе есть кавычки, обратная косая или управляющие символы — честный JSON."""
+    status=str(row['status']);rating=row.get('rating');ident=row['id']
+    if type(ident) is int and (rating is None or type(rating) is int) and _SAFE.fullmatch(status) and '"' not in row['date'] and '\\' not in row['date']:
+        return '["%s","%s","%s",%d,"%s",%s]'%(row['channel'],row['grain'],row['date'],ident,status,'null' if rating is None else rating)
+    return encoded(record_key(row))
 def grouped(n):return format(n,',').replace(',','\u00a0')
 _ENCODER=json.JSONEncoder(ensure_ascii=False,allow_nan=False,separators=(',',':'))
 def encoded(value):return _ENCODER.encode(value)
@@ -66,20 +74,34 @@ class AnalyticsStore:
             except (ValueError,KeyError,TypeError,sqlite3.Error) as error:
                 db.rollback();raise DataError('Миграция JSON в SQLite отменена: '+str(error)+'. Исходные JSON и CSV сохранены.') from None
 
-    def _write(self,db,rows,document,progress=None):
+    def _write(self,db,rows,document,progress=None,scope=None):
+        """scope=None — полный набор строк (всё, чего нет в rows, закрывается). scope={канал: дата|None} — догрузка:
+        сравниваются и закрываются только строки этих каналов (с этой даты), остальные остаются как есть."""
         doc={k:v for k,v in document.items() if k not in ('records','history')}
         seq=db.execute('INSERT INTO revisions(revision,document) VALUES(?,?)',(doc['revision'],encoded(doc))).lastrowid
         db.execute('PRAGMA cache_size=-131072');db.execute('PRAGMA temp_store=MEMORY')
         fields=('channel','grain','date','survey_id','status','rating','events','sends','answers','csi','name')
         # Текущие строки читаем кортежами: на первом импорте база пуста и этот шаг мгновенный.
-        old={r[0]:tuple(r[1:]) for r in db.execute('SELECT key,'+','.join(fields)+' FROM records WHERE valid_to IS NULL')}
+        if scope is None:
+            old={r[0]:tuple(r[1:]) for r in db.execute('SELECT key,'+','.join(fields)+' FROM records WHERE valid_to IS NULL')}
+        else:
+            old={}
+            for channel,since in scope.items():
+                sql='SELECT key,'+','.join(fields)+' FROM records WHERE valid_to IS NULL AND channel=?'+(' AND date>=?' if since else '')
+                old.update({r[0]:tuple(r[1:]) for r in db.execute(sql,(channel,since) if since else (channel,))})
         added=changed=unchanged=0
         # Пакетная запись: миллион строк одним executemany вместо миллиона отдельных вызовов.
         seen=set();updates,inserts=[],[]
         total=len(rows) or 1
+        if not old:
+            # Пустая база (первый импорт) или новый период: сравнивать не с чем — список вставки собирается напрямую.
+            if progress:progress(.1,'готовим строк: %s'%grouped(len(rows)))
+            inserts=[(row_key(r),seq,r['channel'],r['grain'],r['date'],r['id'],str(r['status']),-1 if r.get('rating') is None else r['rating'],
+                      r['events'],r['sends'],r['answers'],r.get('csi'),r.get('name')) for r in rows]
+            added=len(inserts);rows=()
         for index,row in enumerate(rows):
             if progress and not index%100000:progress(.3*index/total,'сверяем строки с базой: %s из %s'%(grouped(index),grouped(len(rows))))
-            key=encoded(record_key(row));seen.add(key)
+            key=row_key(row);seen.add(key)
             values=(row['channel'],row['grain'],row['date'],row['id'],str(row['status']),-1 if row.get('rating') is None else row['rating'],row['events'],row['sends'],row['answers'],row.get('csi'),row.get('name'))
             prior=old.get(key)
             if prior is not None and values==prior:unchanged+=1;continue
@@ -102,6 +124,10 @@ class AnalyticsStore:
             for sql in indexes:db.execute(sql)
         removed=len(gone)
         doc['storageChanges']={'inserted':added,'updated':changed,'unchanged':unchanged,'removed':removed}
+        if scope is not None:
+            # При догрузке в отчёте качества — общее число текущих строк, а не только обработанных.
+            doc['storageChanges']['scope']=scope
+            if isinstance(doc.get('report'),dict):doc['report']['recordCount']=db.execute('SELECT COUNT(*) FROM records WHERE valid_to IS NULL').fetchone()[0]
         db.execute('UPDATE revisions SET document=? WHERE seq=?',(encoded(doc),seq));db.execute('INSERT OR REPLACE INTO metadata VALUES(?,?)',('active',str(seq)))
         keep=[r[0] for r in db.execute('SELECT seq FROM revisions ORDER BY seq DESC LIMIT 10')]
         db.execute('DELETE FROM revisions WHERE seq<?',(min(keep),));db.execute('DELETE FROM records WHERE valid_to<=?',(min(keep),))
@@ -252,18 +278,32 @@ class AnalyticsStore:
         revision=revision or self.load(False).get('revision')
         if not revision:return []
         with self.connect() as db:
+            # Сводка по месяцам сохраняется на версию данных: при запуске сервера её не нужно пересчитывать по всей базе.
+            cached=db.execute("SELECT value FROM metadata WHERE key='summary'").fetchone()
+            if cached:
+                try:
+                    value=json.loads(cached[0])
+                    if value.get('revision')==revision:return value['rows']
+                except (ValueError,TypeError,AttributeError):pass
             where,args=self._selection(db,revision)
             rows=db.execute("SELECT channel,'month' grain,substr(date,1,7) date,survey_id,status,rating,SUM(events) events,SUM(sends) sends,SUM(answers) answers, SUM(CASE WHEN csi BETWEEN 1 AND 5 THEN events*csi ELSE 0 END)/NULLIF(SUM(CASE WHEN csi BETWEEN 1 AND 5 THEN events ELSE 0 END),0) csi,MAX(name) name FROM records WHERE "+where+' GROUP BY channel,survey_id,substr(date,1,7),status,rating',args)
-            return [self._row(r) for r in rows]
+            result=[self._row(r) for r in rows]
+            if revision==self._active(db):
+                db.execute('INSERT OR REPLACE INTO metadata VALUES(?,?)',('summary',json.dumps({'revision':revision,'rows':result},ensure_ascii=False,separators=(',',':'))))
+            return result
+
+    def _active(self,db):
+        row=db.execute("SELECT r.revision FROM metadata m JOIN revisions r ON r.seq=CAST(m.value AS INTEGER) WHERE m.key='active'").fetchone()
+        return row[0] if row else None
 
     def last_daily(self,revision,keys,end=None):
         with self.connect() as db:
             where,args=self._selection(db,revision,keys,end=end)
             return db.execute("SELECT MAX(date) FROM records WHERE grain='day' AND "+where,args).fetchone()[0]
 
-    def commit(self,records,products,reference,files,mode,fingerprint,report,reason='import',restored_from=None,hold=False,progress=None):
+    def commit(self,records,products,reference,files,mode,fingerprint,report,reason='import',restored_from=None,hold=False,progress=None,scope=None):
         doc={'version':1,'products':products,'reference':reference,'revision':uuid.uuid4().hex[:24],'created':dt.datetime.now(dt.timezone.utc).isoformat(),'mode':mode,'fingerprint':fingerprint,'heldFingerprint':fingerprint if hold else None,'files':files,'report':report,'reason':reason,'restoredFrom':restored_from,'referenceHash':hashlib.sha256(encoded(reference).encode()).hexdigest()}
-        with self.connect() as db:self._write(db,records,doc,progress)
+        with self.connect() as db:self._write(db,records,doc,progress,scope)
         return self.load(False)
 
     def error(self,message,files):

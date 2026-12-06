@@ -141,43 +141,60 @@ def parse_csv(raw, channel, filename, progress=None):
             raise DataError('Нет колонок: ' + ', '.join(missing))
         records, keys, duplicates = [], set(), 0
         total_lines = text.count('\n') + 1 if progress else 0
+        # Индексы колонок — один раз, а не поиск по имени в каждой строке: на миллионе строк это секунды.
+        width = len(headers)
+        col = lambda field: lookup.get(field, -1)
+        i_id, i_date = col('event_type_id'), col('day_part' if grain == 'day' else 'month')
+        i_status = col('mp_status' if channel == 'success_screen' else 'status_det')
+        count_field = 'sends' if screen_count else 'events'
+        i_count, i_answers, i_sends = col(count_field), col('answers'), col('sends')
+        i_rating = col('answer_csi') if grain == 'day' else -1
+        i_csi, i_name = col('csi'), col('name')
+        communication = channel == 'communication'
+        parse_date = date_value if grain == 'day' else month_value
+        add_record, add_key = records.append, keys.add
         for line_number, cells in enumerate(reader, 2):
             if progress and not line_number % 25000:
                 progress(min(1.0, line_number / total_lines), line_number)
-            if not any(cell.strip() for cell in cells):
+            if len(cells) != width:
+                if not any(cell.strip() for cell in cells):
+                    continue
+                raise DataError('%s, строка %s: Ожидается %s колонок, получено %s' % (filename, line_number, width, len(cells)))
+            raw_id = cells[i_id].strip()
+            if not raw_id and not any(cell.strip() for cell in cells):
                 continue
             try:
-                if len(cells) != len(headers):
-                    raise DataError('Ожидается %s колонок, получено %s' % (len(headers), len(cells)))
-                get = lambda field: cells[lookup[field]].strip() if field in lookup else ''
-                ident = count_value(get('event_type_id'), 'event_type_id')
+                ident = count_value(raw_id, 'event_type_id')
                 if not ident:
                     raise DataError('ID опроса должен быть больше нуля')
-                date = date_value(get('day_part')) if grain == 'day' else month_value(get('month'))
-                status = get('mp_status' if channel == 'success_screen' else 'status_det')
-                if channel == 'communication':
+                date = parse_date(cells[i_date].strip())
+                status = cells[i_status].strip()
+                if communication:
                     if not STATUS_RE.fullmatch(status):
                         raise DataError('Некорректный status_det')
                     status = int(status)
                 elif not MP_STATUS_RE.fullmatch(status):
                     raise DataError('Некорректный mp_status')
-                count_field = 'sends' if screen_count else 'events'
-                events = count_value(get(count_field), count_field)
-                answers = count_value(get('answers'), 'answers')
-                sends = (events if str(status).upper() == 'SENDED' else 0) if channel == 'success_screen' else count_value(get('sends'), 'sends') if 'sends' in lookup else events if status == 0 else 0
-                rating = None
-                if grain == 'day' and 'answer_csi' in lookup:
-                    raw_rating = get('answer_csi')
-                    rating = score_value(raw_rating, 'answer_csi', True)
-                csi = score_value(get('csi'), 'csi') if 'csi' in lookup else rating
+                events = count_value(cells[i_count].strip(), count_field)
+                answers = count_value(cells[i_answers].strip(), 'answers')
+                if not communication:
+                    sends = events if status.upper() == 'SENDED' else 0
+                elif i_sends >= 0:
+                    sends = count_value(cells[i_sends].strip(), 'sends')
+                else:
+                    sends = events if status == 0 else 0
+                rating = score_value(cells[i_rating].strip(), 'answer_csi', True) if i_rating >= 0 else None
+                csi = score_value(cells[i_csi].strip(), 'csi') if i_csi >= 0 else rating
                 record = {'channel': channel, 'grain': grain, 'date': date, 'id': ident, 'status': status, 'rating': rating, 'events': events, 'sends': sends, 'answers': answers, 'csi': csi}
-                if get('name'):
-                    record['name'] = get('name')
-                key = record_key(record)
+                if i_name >= 0:
+                    name = cells[i_name].strip()
+                    if name:
+                        record['name'] = name
+                key = (channel, grain, date, ident, str(status), rating)
                 if key in keys:
                     duplicates += 1
-                keys.add(key)
-                records.append(record)
+                add_key(key)
+                add_record(record)
             except DataError as error:
                 raise DataError('%s, строка %s: %s' % (filename, line_number, error))
     except (csv.Error, StopIteration) as error:

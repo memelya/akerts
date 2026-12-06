@@ -46,7 +46,7 @@ class ImportProgress:
             if not state.get('active'):return
             seconds=time.time()-state['started']
             self.state={'active':False,'finishedAt':time.time(),'seconds':round(seconds,1),'error':error,'files':state.get('files',[])}
-        if not error and state.get('bytes',0)>2*1048576:
+        if not error and state.get('bytes',0)>2*1048576 and not state.get('incremental'):   # скорость догрузки не годится для оценки полного импорта
             try:self.path.write_text(json.dumps({'secondsPerMB':round(seconds/(state['bytes']/1048576),3)}),encoding='utf-8')
             except OSError:pass
 
@@ -113,7 +113,7 @@ class Engine:
         for name,channel,role in self._sources():
             file=self.root/'date'/name;raw=file.read_bytes() if file.exists() else b'';stat=file.stat() if file.exists() else None
             digest.update(name.encode());digest.update(raw);digest.update(str(stat.st_mtime_ns if stat else '').encode())
-            documents.append((name,channel,raw));files.append({'file':'date/'+name,'rows':0,'role':role,'modified':dt.datetime.fromtimestamp(stat.st_mtime).strftime('%d.%m.%Y %H:%M:%S') if stat else 'файл не найден'})
+            documents.append((name,channel,raw));files.append({'file':'date/'+name,'rows':0,'role':role,'channel':channel,'sha':hashlib.sha256(raw).hexdigest() if raw else None,'modified':dt.datetime.fromtimestamp(stat.st_mtime).strftime('%d.%m.%Y %H:%M:%S') if stat else 'файл не найден'})
         return documents,files,digest.hexdigest()
 
     def _candidate(self,mode,progress=None):
@@ -121,42 +121,97 @@ class Engine:
         if self.cache_error:raise DataError(self.cache_error)
         track=progress.phase if progress else (lambda *a,**k:None);note=progress.file if progress else (lambda *a,**k:None)
         signature=self._signature();documents,files,fingerprint=self._read();incoming=[];products={};parsed=[]
-        sizes={name:max(1,len(raw)) for name,channel,raw in documents if channel!='reference'};total=sum(sizes.values());passed=0
+        # Догрузка: если основной файл канала не изменился с прошлого импорта и граница первого обновления та же,
+        # основной файл не перечитывается и не перезаписывается — обрабатываются только файлы обновлений и только их период.
+        previous_files={f.get('file'):f for f in (self.document.get('files') or [])}
+        incremental=mode=='merge' and bool(self.document.get('revision'))
+        skip,scope={},{}
+        from csv_sources import BASES,start_from_name
+        if incremental:
+            for channel,base_name in BASES.items():
+                index=next((i for i,f in enumerate(files) if f['file']=='date/'+base_name),None)
+                before=previous_files.get('date/'+base_name)
+                if index is None or not before or not files[index]['sha'] or before.get('sha')!=files[index]['sha']:
+                    continue
+                skip[channel]=(index,before)
+        sizes={name:max(1,len(raw)) for (name,channel,raw),f in zip(documents,files) if channel!='reference' and not (channel in skip and f['role']=='base')}
+        total=sum(sizes.values()) or 1;passed=0
         track('parse',0.0)
+        def parse(index,name,channel,raw):
+            nonlocal passed
+            size=sizes.get(name) or max(1,len(raw));share=min(1.0,size/total);base=min(1.0,passed/total)
+            def report(fraction,rows,name=name,base=base,share=share):
+                note(name,rows=rows,fraction=fraction);track('parse',base+share*fraction,name)
+            note(name,active=True)
+            rows,stats=parse_csv(raw,channel,'date/'+name,report if progress else None);files[index].update(stats)
+            passed+=size;note(name,rows=len(rows),fraction=1,done=True,active=False)
+            return {'name':name,'channel':channel,'role':files[index]['role'],'rows':rows}
         for index,(name,channel,raw) in enumerate(documents):
             if channel=='reference':
                 products,count=parse_products(raw);files[index]['rows']=count;note(name,rows=count,done=True)
+            elif not (channel in skip and files[index]['role']=='base'):
+                parsed.append(parse(index,name,channel,raw))
+        # Граница основного файла должна остаться прежней — иначе он перечитывается целиком.
+        untouched=set()
+        for channel,(index,before) in list(skip.items()):
+            updates=[f for f in parsed if f['channel']==channel and f['role']=='update' and f['rows']]
+            cut=min(min(r['date'] for r in f['rows']) for f in updates) if updates else None
+            if cut!=before.get('ownTo'):
+                name,_,raw=documents[index];parsed.append(parse(index,name,channel,raw));del skip[channel];continue
+            if cut is None:
+                untouched.add(channel)   # основной файл тот же, обновлений нет — канал не трогаем
             else:
-                share=sizes[name]/total;base=passed/total
-                def report(fraction,rows,name=name,base=base,share=share):
-                    note(name,rows=rows,fraction=fraction);track('parse',base+share*fraction,name)
-                note(name,active=True)
-                rows,stats=parse_csv(raw,channel,'date/'+name,report if progress else None);parsed.append({'name':name,'channel':channel,'role':files[index]['role'],'rows':rows});files[index].update(stats)
-                passed+=sizes[name];note(name,rows=len(rows),fraction=1,done=True,active=False)
+                scope[channel]=cut
+            kept_info={k:before[k] for k in ('rows','duplicates','format','from','to','used','ignored','usedFrom','usedTo','ownFrom','ownTo','note') if k in before}
+            files[index].update(kept_info,skipped=True)
+            note(documents[index][0],rows=before.get('rows',0),fraction=1,done=True)
         # Основной файл — до первой даты обновления, обновление — со своей первой даты (см. csv_sources).
         incoming,summary=compose(parsed)
         for item in files:
-            item.update(summary.get(item['file'].split('/')[-1],{}))
+            if not item.get('skipped'):
+                item.update(summary.get(item['file'].split('/')[-1],{}))
+        for channel in skip:
+            base_item=files[skip[channel][0]]
+            base_item['note']=(base_item.get('note') or '').split(' · не изменился')[0]+' · не изменился, не перечитывался'
         track('merge',0.0,'строк: '+format(len(incoming),',').replace(',','\u00a0'))
-        previous=self.updates
-        # За период, который покрывают файлы канала, ранее загруженная история заменяется файлами, а не дописывается:
-        # исправленные или удалённые в выгрузке строки не должны оставаться в базе.
-        cover={}
-        for row in incoming:
-            low,high=cover.get(row['channel'],(row['date'],row['date']))
-            cover[row['channel']]=(min(low,row['date']),max(high,row['date']))
-        kept=[r for r in previous if not (r['channel'] in cover and cover[r['channel']][0]<=r['date']<=cover[r['channel']][1])]
-        records=merge_records(kept if mode=='merge' else [],incoming)
-        track('quality',0.0)
         reference={key:self.baseline.get(key,{}) for key in REFERENCE_KEYS}
-        report=quality_report(previous,records,self.document.get('products',{}),products,files,reference,incoming)
+        if scope or untouched:
+            # Догрузка: в базу пишутся только строки обработанных файлов. Для канала с неизменным основным файлом —
+            # с границы обновления; для перечитанного канала — с его первой даты в файлах (более ранняя история сохраняется).
+            records=merge_records([],incoming)   # дубли ключей в выгрузке: последняя строка побеждает, как в полном импорте
+            write_scope=dict(scope)
+            for row in incoming:
+                if row['channel'] not in scope and row['channel'] not in untouched:
+                    low=write_scope.get(row['channel'])
+                    write_scope[row['channel']]=row['date'] if low is None or row['date']<low else low
+            track('quality',0.0)
+            report=quality_report([],records,self.document.get('products',{}),products,files,reference,incoming)
+            report['incremental']={channel:cut for channel,cut in scope.items()}
+            if progress:
+                with progress.guard:progress.state['incremental']=True
+                track('quality',0.5,'догрузка: основные файлы не изменились')
+            report['issues'].insert(0,'Догрузка: не изменились и не перечитывались '+', '.join(BASES[c] for c in sorted(skip))+'; обработаны только изменившиеся файлы'
+                                    +(' (обновления с '+', '.join(c[8:10]+'.'+c[5:7]+'.'+c[:4] for c in scope.values())+')' if scope else '')+'.')
+        else:
+            write_scope=None
+            previous=self.updates
+            # За период, который покрывают файлы канала, ранее загруженная история заменяется файлами, а не дописывается:
+            # исправленные или удалённые в выгрузке строки не должны оставаться в базе.
+            cover={}
+            for row in incoming:
+                low,high=cover.get(row['channel'],(row['date'],row['date']))
+                cover[row['channel']]=(min(low,row['date']),max(high,row['date']))
+            kept=[r for r in previous if not (r['channel'] in cover and cover[r['channel']][0]<=r['date']<=cover[r['channel']][1])]
+            records=merge_records(kept if mode=='merge' else [],incoming)
+            track('quality',0.0)
+            report=quality_report(previous,records,self.document.get('products',{}),products,files,reference,incoming)
         if signature!=self._signature():raise DataError('CSV изменился во время чтения. Сохраните файл и повторите загрузку.')
-        return {'records':records,'products':products,'reference':reference,'files':files,'fingerprint':fingerprint,'report':report,'mode':mode,'signature':signature}
+        return {'records':records,'products':products,'reference':reference,'files':files,'fingerprint':fingerprint,'report':report,'mode':mode,'signature':signature,'scope':write_scope}
 
     def _commit(self,candidate,reason='import',restored_from=None,hold=False,progress=None):
         write=(lambda fraction,detail='':progress.phase('write',fraction,detail)) if progress else None
         if progress:progress.phase('write',0.0,'строк: '+format(len(candidate['records']),',').replace(',','\u00a0'))
-        document=self.store.commit(**{k:candidate[k] for k in ('records','products','reference','files','mode','fingerprint','report')},reason=reason,restored_from=restored_from,hold=hold,progress=write)
+        document=self.store.commit(**{k:candidate[k] for k in ('records','products','reference','files','mode','fingerprint','report')},reason=reason,restored_from=restored_from,hold=hold,progress=write,scope=candidate.get('scope'))
         if progress:progress.phase('build',0.0)
         self.document=document;self.state=self._build(self.store.summary(),candidate['products'],candidate['reference']);self.fingerprint=candidate['fingerprint'];self.signature=candidate.get('signature');self.cache_error=None
         self.status={'files':candidate['files'],'error':None}

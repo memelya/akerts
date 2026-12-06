@@ -37,6 +37,13 @@ def build_state(baseline, updates):
             records[record_key] = {'event': {'id': ident, 'channel': row['channel'], 'statuses': [], 'months': months, 'totals': [0]*len(months), 'isTop': reference.get('isTop', False), 'hasData': True}, 'meta': {'id': ident, 'name': row.get('name') or reference.get('name') or 'Опрос %s' % ident, 'channel': row['channel'], 'plan': reference.get('plan'), 'surveyType': reference.get('surveyType', 'Триггерный (CSAT)'), 'availableMonths': []}}
         if row.get('name'):
             records[record_key]['meta']['name'] = row['name']
+    # Группировка один раз: раньше для каждого опроса перебирались все строки всех опросов (квадратичное время).
+    monthly_by = defaultdict(list)
+    for row in monthly_updates:
+        monthly_by[(row['channel'], row['id'])].append(row)
+    days_by = defaultdict(list)
+    for (event_channel, event_id, month), rows in day_groups.items():
+        days_by[(event_channel, event_id)].append((month, rows))
     surveys = []
     for channel, ident in sorted(records):
         original = records[(channel, ident)]
@@ -48,13 +55,10 @@ def build_state(baseline, updates):
             for month in meta['availableMonths']:
                 index = old_months.index(month)
                 cells[(month, status['code'])] = {'events': status['values'][index], 'answers': (status.get('qaValues') or [None]*len(old_months))[index], 'sends': status['values'][index] if screen and str(status['code']).upper() == 'SENDED' else 0 if screen or status['code'] != 0 else (status.get('sendValues') or status['values'])[index], 'csi': (status.get('csiValues') or [None]*len(old_months))[index], 'description': status['description']}
-        for row in monthly_updates:
-            if row['id'] == ident and row['channel'] == channel:
-                cells[(row['date'], row['status'])] = row | {'description': baseline['statusDescriptions'].get(str(row['status']), str(row['status']))}
+        for row in monthly_by.get((channel, ident), ()):
+            cells[(row['date'], row['status'])] = row | {'description': baseline['statusDescriptions'].get(str(row['status']), str(row['status']))}
         proofs = {}
-        for (event_channel, event_id, month), rows in day_groups.items():
-            if event_id != ident or event_channel != channel:
-                continue
+        for month, rows in days_by.get((channel, ident), ()):
             cells = {key: cell for key, cell in cells.items() if key[0] != month}
             grouped = defaultdict(list)
             for row in rows:
@@ -66,15 +70,19 @@ def build_state(baseline, updates):
         available = sorted({month for month, status in cells})
         statuses = []
         codes = sorted({status for month, status in cells}, key=lambda value: (value != 0, str(value)))
+        descriptions, by_month = {}, defaultdict(list)
+        for (month, status), cell in cells.items():
+            descriptions.setdefault(status, cell['description'])
+            by_month[month].append(cell)
         for code in codes:
             values = [cells.get((month, code), {}).get('events', 0) for month in months]
             qa = [cells.get((month, code), {}).get('answers') for month in months]
             csi = [valid_csi(cells.get((month, code), {}).get('csi')) for month in months]
             sends = [cells.get((month, code), {}).get('sends', 0) for month in months]
-            statuses.append({'code': code, 'description': next(cell['description'] for (month, status), cell in cells.items() if status == code), 'values': values, 'qaValues': qa if screen or code == 0 else None, 'csiValues': csi if screen or code == 0 else None, 'sendValues': sends if not screen and code == 0 else None, 'total': sum(values), 'latest': values[-1]})
+            statuses.append({'code': code, 'description': descriptions[code], 'values': values, 'qaValues': qa if screen or code == 0 else None, 'csiValues': csi if screen or code == 0 else None, 'sendValues': sends if not screen and code == 0 else None, 'total': sum(values), 'latest': values[-1]})
         totals, sends, answers, csis, weights = [], [], [], [], []
         for month in months:
-            selected = [cell for (m, status), cell in cells.items() if m == month]
+            selected = by_month.get(month, [])
             totals.append(sum(cell['events'] for cell in selected))
             sends.append(sum(cell['sends'] for cell in selected))
             known_answers = [cell['answers'] for cell in selected if cell['answers'] is not None]
