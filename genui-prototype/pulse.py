@@ -2759,6 +2759,14 @@ class Pulse:
         latest = self.last_day(revision, keys)
         if not latest:
             raise ValueError('Для опроса #' + str(ident) + ' нет дневных строк.')
+        # Неполный последний день выгрузки правила брифинга пропускают, а здесь он показывается с тем, что в нём есть,
+        # и помечается: пользователь хочет видеть все данные опроса.
+        notice = self.completeness(revision)
+        raw_latest = self.engine.store.last_daily(revision, keys)
+        partial = None
+        if notice and raw_latest and raw_latest == notice['date'] and raw_latest > latest:
+            latest, partial = raw_latest, {'date': raw_latest, 'eventsShare': notice['eventsShare'], 'surveys': notice['surveys'],
+                                           'usualSurveys': notice['usualSurveys']}
         end = dt.date.fromisoformat(latest)
         month_start = end.replace(day=1)
         prev_end = month_start - dt.timedelta(days=1)
@@ -2845,9 +2853,14 @@ class Pulse:
         products = {p.casefold() for p in meta.get('products', [])}
         marks = [m for m in self.calendar_marks() if m['date'] >= first.isoformat() and (ident in (m.get('ids') or []) or (not m.get('ids')
                  and (not m.get('channel') or m['channel'] == channel) and (not m.get('product') or m['product'].casefold() in products)))]
-        notice = self.completeness(revision)
+        if partial:
+            # Как неполный день выглядит именно у этого опроса: доля событий от того же дня недели за 4 прошлые недели.
+            same = [days[(end - dt.timedelta(days=7 * w)).isoformat()]['answers'] for w in range(1, 5) if (end - dt.timedelta(days=7 * w)).isoformat() in has]
+            usual = sorted(same)[len(same) // 2] if same else None
+            partial['surveyShare'] = round(days[latest]['answers'] / usual * 100) if usual else None
         return {'channel': channel, 'channelLabel': CHANNEL_LABELS[channel], 'id': ident, 'name': meta['name'], 'products': meta.get('products', []),
-                'top': bool(selected[0]['event'].get('isTop')), 'through': latest, 'notice': notice if notice and notice['date'] > latest else None,
+                'top': bool(selected[0]['event'].get('isTop')), 'through': latest, 'partialDay': partial,
+                'notice': notice if notice and notice['date'] > latest else None,
                 'daily': daily, 'weeks': weeks, 'months': months, 'statuses': statuses, 'marks': marks, 'tops': tops[:20],
                 'method': 'Дни — последний 31 день по дату выгрузки, сравнение с тем же днём прошлой недели. Недели — календарные (пн–вс) '
                           'с недели 1-го числа прошлого месяца; неполная неделя сравнивается по средним в день и с теми же днями прошлой недели. '
