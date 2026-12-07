@@ -4,7 +4,7 @@ const finite=Number.isFinite;
 const labels={sends:'отправки',answers:'ответы',events:'события',stop:'стоп-листы',contactPolicy:'политика контактов'};
 const policies='1003, 1011, 1016–1024';
 const formulas={
- sends:'Пуш + СМС: сумма sends. Экран успеха: сумма events для SENDED.',
+ sends:'Пуш + СМС: сумма sends. Экран успеха: сумма sends по всем mp_status.',
  answers:'Сумма answers за период по выбранным опросам.',
  responseRate:'Сумма ответов / сумма отправок того же периода × 100.',
  events:'Сумма events за период по выбранным опросам.',

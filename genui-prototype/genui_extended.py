@@ -101,23 +101,11 @@ def select_surveys(state,spec):
         chosen=[s for s in chosen if s['meta'].get('triggerGroup','без группы').strip().casefold()==filters['triggerGroup'].strip().casefold()]
     return chosen
 
-SCREEN_SENDS_LABEL='Показы (SENDED)'
-SCREEN_SENDS_NOTE='Экраны успеха: «Отправки» — это показы (строки mp_status = SENDED). Сумма колонки sends по всем статусам (PREVIEW, VIEW, ENTERED, CLOSE_*, SUCCEEDED, SENDED) — это метрика «События», она в 2–3 раза больше.'
-
 def execute_query(state,spec,source,include_details=True,day_dates=None):
     result=_execute_query(state,spec,source,include_details,day_dates)
     try:
-        if 'sends' in (spec.get('metrics') or []):
-            channels={s['meta'].get('channel') for s in select_surveys(state,dict(spec))}
-            if 'success_screen' in channels:
-                if include_details:
-                    warnings=result.setdefault('warnings',[])
-                    if SCREEN_SENDS_NOTE not in warnings: warnings.append(SCREEN_SENDS_NOTE)
-                if channels=={'success_screen'}:
-                    for block in result.get('blocks') or []:
-                        if block.get('metric')=='sends': block['label']=SCREEN_SENDS_LABEL
-                    for row in result.get('table') or []:
-                        if row.get('metricKey')=='sends': row['metric']=SCREEN_SENDS_LABEL
+        if include_details and 'sends' in (spec.get('metrics') or []) and any(s['meta'].get('channel')=='success_screen' for s in select_surveys(state,dict(spec))):
+            result.setdefault('warnings',[]).append('Экраны успеха: отправки — сумма колонки sends по всем mp_status; для пуш+СМС — колонка sends.')
     except (KeyError,TypeError,ValueError): pass
     return result
 

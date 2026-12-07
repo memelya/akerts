@@ -178,7 +178,7 @@ def parse_csv(raw, channel, filename, progress=None):
                 events = count_value(cells[i_count].strip(), count_field)
                 answers = count_value(cells[i_answers].strip(), 'answers')
                 if not communication:
-                    sends = events if status.upper() == 'SENDED' else 0
+                    sends = events  # экран успеха: отправки = sends по всем mp_status
                 elif i_sends >= 0:
                     sends = count_value(cells[i_sends].strip(), 'sends')
                 else:

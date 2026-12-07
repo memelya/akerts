@@ -18,7 +18,7 @@ from pathlib import Path
 
 from metric_registry import POLICY
 
-VERSION = '10'
+VERSION = '11'
 WINDOW_DAYS = 56
 MIN_SIDE = 7
 LOOSEST = 0.6   # кандидаты сдвигов ищутся при самом мягком пороге; отбор по чувствительности — в apply_sensitivity
@@ -2142,7 +2142,7 @@ class Pulse:
         result = {'period': period, 'through': latest, 'windows': [{'from': w[0].isoformat(), 'to': w[1].isoformat(), 'label': w[2], 'full': w[3]} for w in windows],
                   'segments': result_segments, 'table': table,
                   'method': 'Отправки, ответы и события — суммы по дневным строкам; конверсия — ответы / отправки разреза; CSI — средневзвешенный по оценкам 1–5. '
-                            'Отправки экранов успеха — показы со статусом SENDED, поэтому конверсии каналов не складываются. Топ входит в оба канала: '
+                            'Отправки экранов успеха — сумма sends по всем mp_status, поэтому конверсии каналов не складываются. Топ входит в оба канала: '
                             'итог банка — пуш + СМС и экраны успеха. Здоровье — правила «Проверок опроса» за последние 2 недели. Лидеры — опросы с 50+ ответами в прошлом периоде.'}
         cache = {k: v for k, v in cache.items() if k[0] == revision}
         cache[(revision, period)] = result
@@ -2406,7 +2406,7 @@ class Pulse:
         elif channel == 'communication' and (grow(stage['stopShare']) or grow(stage['policyShare'])):
             zone, step = 'Платформа опросов', 'Стоп-листы / политика контактов'
         elif stage['sends'] is not None and stage['sends'] <= -10:
-            zone, step = 'Платформа опросов', 'Отправки' if channel == 'communication' else 'Показы'
+            zone, step = 'Платформа опросов', 'Отправки'
         elif stage['answers'] is not None and stage['answers'] <= -10:
             zone, step = 'Сохранение ответов или открытие ссылок', 'Ответы'
         else:
@@ -2431,7 +2431,7 @@ class Pulse:
         dec = lambda v: '{:.2f}'.format(v).replace('.', ',')
         span = span_label(start.isoformat(), end.isoformat())
         parts = []
-        moved = [(label, rel(f)) for f, label in (('events', 'событий'), ('sends', 'отправок' if channel == 'communication' else 'показов'), ('answers', 'ответов'))
+        moved = [(label, rel(f)) for f, label in (('events', 'событий'), ('sends', 'отправок'), ('answers', 'ответов'))
                  if rel(f) is not None and abs(rel(f)) >= 10]
         if moved:
             parts.append(span + ': ' + ', '.join(label + ' ' + ('на ' + short_pct(r).lstrip('+−') + (' меньше' if r < 0 else ' больше')) for label, r in moved)
@@ -2670,7 +2670,7 @@ class Pulse:
         b_tot, a_tot = total(base_from, pivot - dt.timedelta(days=1)), total(pivot, end)
         per_day = lambda t, n, f: t[f] / n if n else None
         flow = []
-        for f, label in (('events', 'События'), ('stop', 'Стоп-листы'), ('contactPolicy', 'Политика контактов'), ('sends', 'Отправки' if channel == 'communication' else 'Показы'), ('answers', 'Ответы')):
+        for f, label in (('events', 'События'), ('stop', 'Стоп-листы'), ('contactPolicy', 'Политика контактов'), ('sends', 'Отправки'), ('answers', 'Ответы')):
             if channel == 'success_screen' and f in ('stop', 'contactPolicy'):
                 continue
             b, a = per_day(b_tot, days_before, f), per_day(a_tot, days_after, f)
@@ -3073,7 +3073,7 @@ class Pulse:
                            'каждого status_det относится к группе своего кода. Коды без группы, выключенные коды и группы: в «Без группы». '
                            'Отправки и ответы: доля от событий; отклик = ответы / отправки.')
                           if cutoffs else
-                          'Воронка по дневным строкам выгрузки. События = 100%; отправки: события со статусом SENDED; ответы: доля от событий; '
+                          'Воронка по дневным строкам выгрузки. События = 100%; отправки: для пуш+СМС — колонка sends, для экранов успеха — sends по всем mp_status; ответы: доля от событий; '
                           'отклик = ответы / отправки. Статусы status_det и их группы относятся к пуш+СМС; для экранов успеха отсечений нет.'}
 
     # -- холсты: один объект вместо разделов -------------------------------------------
@@ -4388,7 +4388,7 @@ def month_days(by_date, year, month, end):
 
 def fresh_rule(details, channel):
     """Проверка «Свежее падение» для разбора опроса: факт по каждой метрике и дни с отклонением."""
-    names = {'answers': 'ответы', 'sends': 'показы' if channel == 'success_screen' else 'отправки', 'events': 'события'}
+    names = {'answers': 'ответы', 'sends': 'отправки', 'events': 'события'}
     rule = ('Последние дни против нормы того же дня недели за 4 прошлые недели (после последнего сдвига, если он был). '
             'Сигнал — накопленное отклонение от 7σ или 2+ дня подряд ниже −2σ (сумма от 5,5σ) при эффекте не меньше: события −5%, '
             'отправки −10%, ответы −15%. Сильный сигнал (от 14σ или серия от 8σ) — проблема.')

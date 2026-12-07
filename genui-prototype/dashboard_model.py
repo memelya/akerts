@@ -54,7 +54,7 @@ def build_state(baseline, updates):
         for status in event['statuses']:
             for month in meta['availableMonths']:
                 index = old_months.index(month)
-                cells[(month, status['code'])] = {'events': status['values'][index], 'answers': (status.get('qaValues') or [None]*len(old_months))[index], 'sends': status['values'][index] if screen and str(status['code']).upper() == 'SENDED' else 0 if screen or status['code'] != 0 else (status.get('sendValues') or status['values'])[index], 'csi': (status.get('csiValues') or [None]*len(old_months))[index], 'description': status['description']}
+                cells[(month, status['code'])] = {'events': status['values'][index], 'answers': (status.get('qaValues') or [None]*len(old_months))[index], 'sends': status['values'][index] if screen else 0 if status['code'] != 0 else (status.get('sendValues') or status['values'])[index], 'csi': (status.get('csiValues') or [None]*len(old_months))[index], 'description': status['description']}
         for row in monthly_by.get((channel, ident), ()):
             cells[(row['date'], row['status'])] = row | {'description': baseline['statusDescriptions'].get(str(row['status']), str(row['status']))}
         proofs = {}

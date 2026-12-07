@@ -1006,11 +1006,11 @@ function create(main){
   // Сравнение недель по дням: тот же день недели прошлой и этой недели рядом, изменение — стрелкой и цветом.
   const screen=d.channel==='success_screen';
   const compare=el('div','wc-grid');
-  for(const [title,key] of [[screen?'Показы':'Отправки','sends'],['Ответы','answers']])compare.append(weekCompare(d,key,title,prevSpan,nowSpan));
+  for(const [title,key] of [['Отправки','sends'],['Ответы','answers']])compare.append(weekCompare(d,key,title,prevSpan,nowSpan));
   box.append(compare);
   const grid=el('div','pulse-check-charts'),lines=el('details','pc-how');lines.append(el('summary','','Динамика за 4 недели линией'));
   lines.addEventListener('toggle',()=>{if(!lines.open||grid.childElementCount)return;
-   for(const [title,key,marks] of [[(screen?'Показы':'Отправки')+' по дням','sends',zero],['Ответы по дням','answers',silent]]){const cell=el('div');cell.append(el('h4','pc-chart-title',title));chartHostWidth=Math.max(300,(host.clientWidth||900)/2)+24;cell.append(lineChart({series:[{points:d.days.map(x=>[x.date,x[key]]),cls:'primary'}],height:140,bands,marks,label:title+' за 4 недели'}));chartHostWidth=null;grid.append(cell);}});
+   for(const [title,key,marks] of [['Отправки'+' по дням','sends',zero],['Ответы по дням','answers',silent]]){const cell=el('div');cell.append(el('h4','pc-chart-title',title));chartHostWidth=Math.max(300,(host.clientWidth||900)/2)+24;cell.append(lineChart({series:[{points:d.days.map(x=>[x.date,x[key]]),cls:'primary'}],height:140,bands,marks,label:title+' за 4 недели'}));chartHostWidth=null;grid.append(cell);}});
   lines.append(grid);box.append(lines);
   const how=el('details','pc-how');how.append(el('summary','','Как считается'),el('p','pulse-muted',d.method));box.append(how);
   if(extra)box.append(extra);
@@ -1021,13 +1021,13 @@ function create(main){
   const grid=el('div','pc-cal-grid');grid.setAttribute('role','list');
   for(const n of ['пн','вт','ср','чт','пт','сб','вс'])grid.append(el('span','pc-cal-dow',n));
   for(let i=0;i<days[0].weekday;i++)grid.append(el('span','pc-cal-pad'));
-  const counts={},word=screen?'показы':'отправки';
+  const counts={},word='отправки';
   for(const x of days){const st=calState(x);counts[st]=(counts[st]||0)+1;const cell=el('span','pc-cal-day is-'+st+(x.weekday>=5?' is-weekend':''),String(+x.date.slice(8,10)));cell.setAttribute('role','listitem');
    cell.title=dateLabel(x.date)+': '+labels[st].toLowerCase()+(x.hasRows?' · '+word+' '+nf.format(x.sends)+', ответы '+nf.format(x.answers):'');cell.setAttribute('aria-label',cell.title);grid.append(cell);}
   return {grid,counts};
  }
  const calState=x=>x.future?'future':!x.hasRows?'none':!x.sends?'quiet':!x.answers?'silent':'ok';
- const calLabels=screen=>({...CAL_STATES,ok:screen?'Показы и ответы':CAL_STATES.ok,silent:screen?'Показы без ответов':CAL_STATES.silent,quiet:screen?'Данные есть, показов нет':CAL_STATES.quiet});
+ const calLabels=screen=>({...CAL_STATES,ok:CAL_STATES.ok,silent:CAL_STATES.silent,quiet:screen?'Данные есть, отправок нет':CAL_STATES.quiet});
  const monthName=iso=>{const t=new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(iso.slice(0,7)+'-15T12:00:00Z')).replace(' г.','');return t[0].toUpperCase()+t.slice(1);};
  // Календари последних трёх месяцев: квадрат на каждый день, общая легенда со счётчиками по каждому месяцу.
  function monthCalendar(d){
@@ -1041,7 +1041,7 @@ function create(main){
    box.append(el('div','pc-cal-mname',monthName(m.month)),grid,el('div','pc-cal-mcount',brief_));row.append(box);}
   const mtd=d.monthToDate;
   if(mtd){const sum=el('div','pc-cal-sum');
-   for(const [name,key] of [[screen?'Показы':'Отправки','sends'],['Ответы','answers']]){const exp=mtd.expected?.[key],ch=pctOf(mtd.cur[key],exp||mtd.prev[key]),r=el('div','pc-cal-sumrow'),sig=v=>(v>0?'+':v<0?'−':'')+df.format(Math.abs(v))+'%';
+   for(const [name,key] of [['Отправки','sends'],['Ответы','answers']]){const exp=mtd.expected?.[key],ch=pctOf(mtd.cur[key],exp||mtd.prev[key]),r=el('div','pc-cal-sumrow'),sig=v=>(v>0?'+':v<0?'−':'')+df.format(Math.abs(v))+'%';
     r.append(el('span','pc-kpi-name',name+' с начала месяца'),el('b','',nf.format(mtd.cur[key])),el('small',ch!=null&&ch<=-15?'bad':'','за '+spanLabel(mtd.prev.from,mtd.prev.to)+': '+nf.format(mtd.prev[key])+(exp?' · ожидалось '+nf.format(Math.round(exp))+' по дням недели':'')+(ch==null?'':' ('+sig(ch)+')')));sum.append(r);}
    row.append(sum);}
   const legend=el('div','pc-cal-legend');
@@ -1056,7 +1056,7 @@ function create(main){
   strip.setAttribute('role','img');
   [...cal.states].forEach((c,i)=>{const st=map[c],date=meta.month+'-'+String(i+1).padStart(2,'0'),wd=(meta.first+i)%7;counts[st]=(counts[st]||0)+1;
    const cell=el('span','pm-day is-'+st+(wd>=5?' is-weekend':'')+(wd===0&&i?' is-week':''),String(i+1));
-   cell.title=dateLabel(date)+': '+labels[st].toLowerCase()+(st!=='none'&&st!=='future'?' · '+(screen?'показы':'отправки')+' '+nf.format(cal.sends[i]||0)+', ответы '+nf.format(cal.answers[i]||0):'');strip.append(cell);});
+   cell.title=dateLabel(date)+': '+labels[st].toLowerCase()+(st!=='none'&&st!=='future'?' · '+('отправки')+' '+nf.format(cal.sends[i]||0)+', ответы '+nf.format(cal.answers[i]||0):'');strip.append(cell);});
   const bad=(counts.silent||0)+(counts.quiet||0)+(counts.none||0);
   strip.setAttribute('aria-label',monthName(meta.month)+': '+Object.entries(counts).map(([k,v])=>labels[k]+' '+v).join(', '));
   const legend=el('span','pm-legend');
@@ -1076,7 +1076,7 @@ function create(main){
   const host=panels.survey;host.replaceChildren(el('p','pulse-muted','Собираем разбор опроса…'));
   let r;try{r=await post({action:'survey-deep',...params});}catch(e){host.replaceChildren(el('p','pulse-status is-error',e.message));return;}
   host.replaceChildren();const tabBtn=[...tabs.children].find(t=>t.dataset.tab==='survey');if(tabBtn)tabBtn.textContent='Опрос '+r.id;
-  const screen=r.channel==='success_screen',sendsName=screen?'Показы':'Отправки',num=v=>v==null?'—':nf.format(Math.round(v)),dec=v=>v==null?'—':cf.format(v),pct=v=>v==null?'—':cf.format(v)+'%';
+  const screen=r.channel==='success_screen',sendsName='Отправки',num=v=>v==null?'—':nf.format(Math.round(v)),dec=v=>v==null?'—':cf.format(v),pct=v=>v==null?'—':cf.format(v)+'%';
   const avg=(x,f)=>x&&x.days?x[f]/x.days:null,chg=(a,b)=>a==null||b==null||!b?null:(a-b)/b*100;
   // Заголовок и выбор опроса
   const head=el('div','dp-head');head.append(el('h2','','#'+r.id+' «'+r.name+'»'),el('p','pulse-muted',r.channelLabel+(r.products?.length?' · '+r.products.join(', '):'')+' · данные по '+dateLabel(r.through)+(r.top?' · топ-опрос':'')));
@@ -1264,7 +1264,7 @@ function create(main){
   const pct=v=>v==null?'—':(v>0?'+':v<0?'−':'')+df.format(Math.abs(v))+'%',pp=(a,b)=>a==null||b==null?'—':(b-a>0?'+':b-a<0?'−':'')+df.format(Math.abs(b-a))+' п.п.';
   const zrows=[['События',num(t.usual.events),num(t.current.events),pct(st.events)]];
   if(!screen)zrows.push(['Доля стоп-листов',st.stopShare[0]==null?'—':df.format(st.stopShare[0])+'%',st.stopShare[1]==null?'—':df.format(st.stopShare[1])+'%',pp(...st.stopShare)],['Доля политики контактов',st.policyShare[0]==null?'—':df.format(st.policyShare[0])+'%',st.policyShare[1]==null?'—':df.format(st.policyShare[1])+'%',pp(...st.policyShare)]);
-  zrows.push([screen?'Показы':'Отправки',num(t.usual.sends),num(t.current.sends),pct(st.sends)],['Ответы',num(t.usual.answers),num(t.current.answers),pct(st.answers)],['CSI',dec(t.csiUsual),dec(t.csi),t.csi!=null&&t.csiUsual!=null?(t.csi-t.csiUsual>=.005?'+':t.csi-t.csiUsual<=-.005?'−':'±')+cf.format(Math.abs(t.csi-t.csiUsual)):'—']);
+  zrows.push(['Отправки',num(t.usual.sends),num(t.current.sends),pct(st.sends)],['Ответы',num(t.usual.answers),num(t.current.answers),pct(st.answers)],['CSI',dec(t.csiUsual),dec(t.csi),t.csi!=null&&t.csiUsual!=null?(t.csi-t.csiUsual>=.005?'+':t.csi-t.csiUsual<=-.005?'−':'±')+cf.format(Math.abs(t.csi-t.csiUsual)):'—']);
   for(const z of zrows){const tr=el('tr');z.forEach((v,i)=>tr.append(el(i?'td':'th','',v)));const c=z[3];if(/^−/.test(c)&&parseFloat(c.slice(1).replace(',','.'))>=10)tr.lastChild.className='bad';ztab.append(tr);}
   zs.append(ztab,el('p','pulse-muted','Обычно — сумма средних того же дня недели за 4 предыдущие недели за те же дни.'));
   // 3. Влияние на месяц
@@ -1274,7 +1274,7 @@ function create(main){
   ms.append(tiles);
   // 4. Паспорт сверки с мастер-системой
   const ps=el('section','pr-sec');ps.append(el('h3','','4. Сверка с мастер-системой'),el('p','pulse-muted','Сверьте построчно. Расхождение в несколько штук — норма, CSI — до сотых. Если не сходится, вероятно, причина в выгрузке CSV.'));
-  const cols=screen?[['events','События'],['sends','Показы'],['answers','Ответы'],['csi','CSI']]:[['events','События'],['stop','Стоп-листы'],['contactPolicy','Политика'],['sends','Отправки'],['answers','Ответы'],['csi','CSI']];
+  const cols=screen?[['events','События'],['sends','Отправки'],['answers','Ответы'],['csi','CSI']]:[['events','События'],['stop','Стоп-листы'],['contactPolicy','Политика'],['sends','Отправки'],['answers','Ответы'],['csi','CSI']];
   const ptab=el('table','pulse-table pr-table pr-passport'),ph=el('tr');ph.append(el('th','','День'));for(const [,l] of cols)ph.append(el('th','',l));ptab.append(ph);
   for(const row of r.passport){const tr=el('tr'+(row.hasRows?'':' is-none'));tr.append(el('th','',dateLabel(row.date)));
    for(const [k] of cols){const td=el('td','',row.hasRows?(k==='csi'?dec(row.csi):nf.format(row[k])):'нет строк');const u=row.usual?.[k];
@@ -1285,7 +1285,7 @@ function create(main){
   ps.append(wrap,(()=>{const row=el('div','pulse-row');row.append(button('Скопировать таблицу для Excel',()=>copy(tsv,pline,'Таблица скопирована: вставьте в Excel рядом с выгрузкой из мастер-системы.'),'pulse-btn'));return row;})(),pline);
   // 5. Подробная версия: графики неделя к неделе
   const ds=el('section','pr-sec');ds.append(el('h3','','5. Для подробного доклада: неделя к неделе по дням'));
-  if(check?.days?.length){const g=el('div','wc-grid'),prevSpan=spanLabel(check.previous.from,check.previous.to),nowSpan=spanLabel(check.week.from,check.week.to);for(const [title,key] of [[screen?'Показы':'Отправки','sends'],['Ответы','answers']])g.append(weekCompare(check,key,title,prevSpan,nowSpan));ds.append(g);}
+  if(check?.days?.length){const g=el('div','wc-grid'),prevSpan=spanLabel(check.previous.from,check.previous.to),nowSpan=spanLabel(check.week.from,check.week.to);for(const [title,key] of [['Отправки','sends'],['Ответы','answers']])g.append(weekCompare(check,key,title,prevSpan,nowSpan));ds.append(g);}
   else ds.append(el('p','pulse-muted','Графики недоступны.'));
   body.append(head,tg,zs,ms,ps,ds,el('p','pulse-muted pr-method',r.method));
   reportDialog.replaceChildren(body,(()=>{const row=el('div','pulse-row pr-foot');row.append(button('Закрыть',()=>reportDialog.close(),'pulse-btn ghost'));return row;})());
@@ -1342,7 +1342,7 @@ function create(main){
    for(const [cls,n] of [['ok',c.ok],['decide',c.decide],['watch',c.watch]])if(n){const i=el('i','is-'+cls);i.style.flexGrow=String(n);i.title=n+' · '+({ok:'штатно',decide:'требуют решения',watch:'на контроле'}[cls]);bar.append(i);}
    const states=el('p','ov-legend');for(const [cls,label,n] of [['ok','штатно',c.ok],['decide','решение',c.decide],['watch','контроль',c.watch]]){const x=el('span','ov-key is-'+cls);x.append(el('i'),document.createTextNode(nf.format(n)+' '+label));states.append(x);}
    card.append(bar,states);
-   const sendsName=screen?'Показы':'Отправки';
+   const sendsName='Отправки';
    const conv=(a,s)=>s?a/s*100:null,csi=x=>x.csiSample?x.csiWeight/x.csiSample:null;
    const rows=[
     [sendsName,bigNum(k.sends),pctOf(k.sends,p.sends),'count',bigNum(m.sends),pctOf(m.sends,ex.sends||pm.sends),'count'],

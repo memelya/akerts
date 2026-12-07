@@ -49,7 +49,7 @@ function create(main){
    const tiles=el('div','seg-tiles'),c=s.current,p=s.previous,series=s.series;
    const tile=(label,value,fullValue,d,points)=>{const t=el('div','seg-tile');t.append(el('span','seg-muted',label));const b=el('b','',value);if(fullValue)b.title=fullValue;t.append(b);const row=el('div','seg-tile-foot');row.append(el('span','seg-delta '+d.tone,d.text),sparkline(points,COLORS[s.key]));t.append(row);return t;};
    tiles.append(
-    tile(s.key==='success_screen'?'Показы (SENDED)':s.key==='top'?'Отправки и показы':'Отправки',compact(c.sends),full(c.sends),deltaText(c.sends,p.sends),series.map(x=>x.sends)),
+    tile(s.key==='top'?'Отправки и показы':'Отправки',compact(c.sends),full(c.sends),deltaText(c.sends,p.sends),series.map(x=>x.sends)),
     tile('Ответы',compact(c.answers),full(c.answers),deltaText(c.answers,p.answers),series.map(x=>x.answers)),
     tile('Конверсия',pct(c.conversion),'',deltaText(c.conversion,p.conversion,'rate'),series.map(x=>x.conversion)),
     tile('CSI · '+compact(c.csiSample)+' оценок',finite(c.csi)?cf.format(c.csi):'—','',deltaText(c.csi,p.csi,'csi'),series.map(x=>x.csiSample>=30?x.csi:null)));

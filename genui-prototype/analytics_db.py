@@ -40,6 +40,11 @@ class AnalyticsStore:
             CREATE TABLE IF NOT EXISTS chart_analyses(id TEXT PRIMARY KEY,revision TEXT NOT NULL REFERENCES revisions(revision) ON DELETE CASCADE,document TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS chart_analyses_revision ON chart_analyses(revision);''')
             db.execute('PRAGMA user_version=1')
+            # Экраны успеха: отправки = сумма sends по всем mp_status (раньше только SENDED). Разовая миграция.
+            if db.execute("SELECT 1 FROM metadata WHERE key='screen_sends_all'").fetchone() is None:
+                db.execute("UPDATE records SET sends=events WHERE channel='success_screen' AND sends!=events")
+                db.execute("DELETE FROM metadata WHERE key='summary'");db.execute('DELETE FROM chart_analyses')
+                db.execute("INSERT INTO metadata VALUES('screen_sends_all','1')")
         self._migrate()
 
     @contextmanager
@@ -185,7 +190,7 @@ class AnalyticsStore:
         with self.connect() as db:
             where,args=self._selection(db,revision,keys,start,end)
             sql=f"""SELECT channel,survey_id,date,SUM(events) events,SUM(answers) answers,
-                SUM(CASE WHEN channel='communication' THEN sends WHEN UPPER(status)='SENDED' THEN events ELSE 0 END) sends,
+                SUM(CASE WHEN channel='communication' THEN sends ELSE events END) sends,
                 SUM(CASE WHEN csi BETWEEN 1 AND 5 THEN events ELSE 0 END) csiSample,
                 SUM(CASE WHEN csi BETWEEN 1 AND 5 THEN events*csi ELSE 0 END) csiWeight,
                 SUM(CASE WHEN csi BETWEEN 1 AND 5 THEN events*csi*csi ELSE 0 END) csiSquare,
@@ -230,7 +235,7 @@ class AnalyticsStore:
         # Expressions are a fixed allowlist; model text never becomes SQL.
         from metric_registry import POLICY
         expressions={
-            'sends':"SUM(CASE WHEN channel='success_screen' THEN CASE WHEN UPPER(status)='SENDED' THEN events ELSE 0 END ELSE sends END)",
+            'sends':"SUM(CASE WHEN channel='success_screen' THEN events ELSE sends END)",
             'answers':'SUM(answers)','events':'SUM(events)',
             'csi':'1.0*SUM(CASE WHEN csi BETWEEN 1 AND 5 THEN events*csi ELSE 0 END)/NULLIF(SUM(CASE WHEN csi BETWEEN 1 AND 5 THEN events ELSE 0 END),0)',
             'stop':"SUM(CASE WHEN channel='communication' AND status='1002' THEN events END)",

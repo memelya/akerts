@@ -4,9 +4,9 @@ import calendar
 VERSION='1.0'
 POLICY=[1003,1011,1016,1017,1018,1019,1020,1021,1022,1023,1024]
 METRICS={
- 'sends':{'label':'Отправки','unit':'шт.','aggregation':'sum','communication':'Σ sends по строкам периода.','success_screen':'Σ events только для mp_status = SENDED.','fields':['sends','events','status'],'note':'Отправки и ответы могут относиться к разным статусам; их нельзя складывать в число уникальных клиентов.'},
+ 'sends':{'label':'Отправки','unit':'шт.','aggregation':'sum','communication':'Σ sends по строкам периода.','success_screen':'Σ sends по всем mp_status (PREVIEW, VIEW, ENTERED, CLOSE_*, SUCCEEDED, SENDED…).','fields':['sends','events','status'],'note':'Отправки и ответы могут относиться к разным статусам; их нельзя складывать в число уникальных клиентов.'},
  'answers':{'label':'Ответы','unit':'шт.','aggregation':'sum','communication':'Σ answers по строкам периода.','success_screen':'Σ answers (qa_cnt) по всем переданным mp_status.','fields':['answers'],'note':'Оценка 0 сохраняется в ответах, но не участвует в CSI.'},
- 'responseRate':{'label':'Отклик','unit':'%','aggregation':'ratio','communication':'Σ answers / Σ sends × 100.','success_screen':'Σ answers / Σ events по статусу SENDED × 100.','fields':['answers','sends','events','status'],'note':'Отношение объёмов за тот же период. При нулевой базе отклик не рассчитывается.'},
+ 'responseRate':{'label':'Отклик','unit':'%','aggregation':'ratio','communication':'Σ answers / Σ sends × 100.','success_screen':'Σ answers / Σ sends по всем mp_status × 100.','fields':['answers','sends','events','status'],'note':'Отношение объёмов за тот же период. При нулевой базе отклик не рассчитывается.'},
  'events':{'label':'События','unit':'шт.','aggregation':'sum','communication':'Σ events по всем status_det.','success_screen':'Σ events (cnt; в дневном формате — sends как размер группы статуса).','fields':['events'],'note':'Это число записей событий, а не число людей или уникальных опросов.'},
  'csi':{'label':'CSI','unit':'балл','aggregation':'weighted_mean','communication':'Σ(events × оценка) / Σ events по строкам с оценкой от 1 до 5.','success_screen':'Σ(events × csi) / Σ events по строкам с валидным CSI от 1 до 5.','fields':['events','csi'],'note':'Оценка 0 и пустые оценки исключены. Средние дневные CSI не усредняются без весов. Итоговая карточка показывает CSI последнего периода графика.'},
  'stop':{'label':'Стоп-листы','unit':'шт.','aggregation':'sum','communication':'Σ events, где status_det = 1002.','success_screen':None,'fields':['events','status'],'note':'Без переданных строк нужного статуса значение не подтверждено. Явная строка с events = 0 означает ноль.'},
@@ -44,7 +44,7 @@ def calculate(rows,metric,grain='day'):
     if metric in ('stop','contactPolicy'):
         eligible=cutoff_rows(rows,metric)
         return sum(r['events'] for r in eligible) if eligible else None
-    if metric=='sends':return sum(r['events'] if r['channel']=='success_screen' and str(r['status']).upper()=='SENDED' else 0 if r['channel']=='success_screen' else r['sends'] for r in rows)
+    if metric=='sends':return sum(r['events'] if r['channel']=='success_screen' else r['sends'] for r in rows)
     if metric in ('answers','events'):return sum(r[metric] for r in rows)
     raise ValueError('Неизвестный показатель.')
 
