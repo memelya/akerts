@@ -179,9 +179,20 @@ def execute_query(state,spec,source,include_details=True,day_dates=None):
                 dates=[(start+timedelta(days=i)).isoformat() for i in range((end-start).days+1)]
                 result['warnings'].append('Без указания периода показан последний месяц дневной выгрузки до '+last_day+'.')
         if dates is None:
-            if not spec.get('startMonth') or spec.get('startMonth')!=spec.get('endMonth'): raise ValueError('Для дневного графика укажите месяц и год или последние 7 дней.')
-            month=spec['startMonth'];y,m=map(int,month.split('-'))
-            dates=[f'{month}-{d:02d}' for d in range(1,calendar.monthrange(y,m)[1]+1)]
+            if not spec.get('startMonth'): raise ValueError('Для дневного графика укажите месяц и год или последние 7 дней.')
+            # «с декабря 2026» — с 1-го числа месяца по последнюю дату дневной выгрузки; «с ноября по декабрь» — по конец месяца.
+            y,m=map(int,spec['startMonth'].split('-'));start=calendar_date(y,m,1)
+            if spec.get('endMonth'):
+                ey,em=map(int,spec['endMonth'].split('-'));end=calendar_date(ey,em,calendar.monthrange(ey,em)[1])
+            else:
+                daily_dates=[r['date'] for r in state.get('rawRecords',[]) if r['grain']=='day' and any(r['id']==s['event']['id'] and r['channel']==s['meta']['channel'] for s in chosen)]
+                if not daily_dates:raise ValueError('Нет дневных записей по выбранным опросам. Загрузите дневной CSV.')
+                if max(daily_dates)<start.isoformat():raise ValueError('Дневных записей с '+start.isoformat()+' нет: последние данные по выбранным опросам — '+max(daily_dates)+'.')
+                end=calendar_date.fromisoformat(max(daily_dates))
+                result['warnings'].append('Период: с '+start.isoformat()+' по последнюю дату дневной выгрузки '+end.isoformat()+'.')
+            if end<start:raise ValueError('Конец периода раньше начала.')
+            if (end-start).days>366:raise ValueError('Для дневного графика выберите период не длиннее года.')
+            dates=[(start+timedelta(days=i)).isoformat() for i in range((end-start).days+1)]
         ids={(s['meta']['channel'],s['event']['id']) for s in chosen}
         rows=[r for r in state.get('rawRecords',[]) if r['grain']=='day' and (r['channel'],r['id']) in ids and dates[0]<=r['date']<=dates[-1]]
         if not rows and day_dates is None: raise ValueError('Нет дневных записей за выбранный период. Загрузите дневной CSV.')
