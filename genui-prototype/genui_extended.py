@@ -101,7 +101,27 @@ def select_surveys(state,spec):
         chosen=[s for s in chosen if s['meta'].get('triggerGroup','без группы').strip().casefold()==filters['triggerGroup'].strip().casefold()]
     return chosen
 
+SCREEN_SENDS_LABEL='Показы (SENDED)'
+SCREEN_SENDS_NOTE='Экраны успеха: «Отправки» — это показы (строки mp_status = SENDED). Сумма колонки sends по всем статусам (PREVIEW, VIEW, ENTERED, CLOSE_*, SUCCEEDED, SENDED) — это метрика «События», она в 2–3 раза больше.'
+
 def execute_query(state,spec,source,include_details=True,day_dates=None):
+    result=_execute_query(state,spec,source,include_details,day_dates)
+    try:
+        if 'sends' in (spec.get('metrics') or []):
+            channels={s['meta'].get('channel') for s in select_surveys(state,dict(spec))}
+            if 'success_screen' in channels:
+                if include_details:
+                    warnings=result.setdefault('warnings',[])
+                    if SCREEN_SENDS_NOTE not in warnings: warnings.append(SCREEN_SENDS_NOTE)
+                if channels=={'success_screen'}:
+                    for block in result.get('blocks') or []:
+                        if block.get('metric')=='sends': block['label']=SCREEN_SENDS_LABEL
+                    for row in result.get('table') or []:
+                        if row.get('metricKey')=='sends': row['metric']=SCREEN_SENDS_LABEL
+    except (KeyError,TypeError,ValueError): pass
+    return result
+
+def _execute_query(state,spec,source,include_details=True,day_dates=None):
     spec=dict(spec)
     spec['metrics']=[m for m in spec['metrics'] if m!='plan']
     chosen=select_surveys(state,spec)
@@ -247,7 +267,6 @@ def execute_query(state,spec,source,include_details=True,day_dates=None):
         result['optionalSeries']=[{'label':METRICS[m]+' · #'+str(i),'query':'Добавь '+METRICS[m]+' по опросу '+str(i)} for i in spec['ids'] for m in spec['metrics'] if m in METRICS and (i,m) not in present][:3]
     if filters:
         result['members']=[{'id':s['event']['id'],'name':s['meta']['name'],'channel':s['meta']['channel'],'products':s['meta'].get('products',['без продукта'])} for s in chosen]
-        if 'sends' in spec['metrics'] and any(s['meta']['channel']=='success_screen' for s in chosen):result['warnings'].append('Для экранов успеха отправки учитывают только статус SENDED; для пуш+СМС используется поле sends.')
         if include_details:
             result['details']=[execute_query(dict(state,surveys=[s]),dict(core,ids=[s['event']['id']],**({k:spec[k] for k in ('grain','daysCount') if k in spec})),source,False,dates) for s in chosen]
     from metric_ratios import attach_send_ratios
