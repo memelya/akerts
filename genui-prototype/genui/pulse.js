@@ -35,8 +35,12 @@ function field(host,label,type='text',attrs={}){const wrap=el('label','pulse-fie
 
 /* ---------- графики ---------- */
 let chartHostWidth=null;
+/* Подпись «что именно посчитано» под графиком: определение показателя словами, без пикселей. */
+const METRIC_CAPTION=(key,screen)=>({sends:screen?'Отправки экрана успеха — сумма sends по всем mp_status за день.':'Отправки — sends по статусу 0 (коммуникация совершена) за день.',
+ answers:'Ответы — сумма answers за день, с оценкой и без.',events:'События — все события опроса за день, включая отсечки.',
+ csi:'CSI — средняя оценка 1–5 по ответам с оценкой; пустые и 0 не входят.'})[key]||'';
 const periodLabel=(value,grain)=>grain==='month'?new Intl.DateTimeFormat('ru-RU',{month:'short',year:'2-digit',timeZone:'UTC'}).format(new Date(value.slice(0,7)+'-01T12:00:00Z')):grain==='week'?'нед. '+dateLabel(value):dateLabel(value);
-function lineChart({series,marker,events=[],width=Math.max(320,Math.min(1100,(chartHostWidth||document.querySelector('.pulse-page')?.clientWidth||960)-48)),height=180,format=v=>nf.format(v),label='График',onPoint,onEvent,grain='day',labels='none',bands=[],marks=[]}){
+function lineChart({series,marker,events=[],width=Math.max(320,Math.min(1100,(chartHostWidth||document.querySelector('.pulse-page')?.clientWidth||960)-48)),height=180,format=v=>nf.format(v),label='График',onPoint,onEvent,grain='day',labels='none',bands=[],marks=[],caption=null,readout=true}){
  const dateLabel=value=>periodLabel(value,grain);
  const all=series.flatMap(s=>s.points);const host=el('div','pulse-chart');
  if(!all.length){host.append(el('p','pulse-muted','Нет наблюдений для графика.'));return host;}
@@ -47,7 +51,7 @@ function lineChart({series,marker,events=[],width=Math.max(320,Math.min(1100,(ch
  const root=svg('svg',{viewBox:`0 0 ${width} ${height}`,role:'img','aria-label':label,preserveAspectRatio:'none'});
  root.append(svg('rect',{x:pad.l,y:pad.t,width:w,height:h,class:'plot-bg'}));
  /* выделенные периоды (например, «прошлая неделя» и «эта неделя») и отметки дней на оси */
- for(const band of bands){const a=Math.max(pad.l,X(band.from)-(x1===x0?0:w/Math.max(1,dates.length-1)/2)),b=Math.min(width-pad.r,X(band.to)+(x1===x0?0:w/Math.max(1,dates.length-1)/2));root.append(svg('rect',{x:a,y:pad.t,width:Math.max(1,b-a),height:h,class:'band '+(band.cls||'')}));const t=svg('text',{x:a+4,y:pad.t+11,class:'axis band-label'});t.textContent=band.label;root.append(t);}
+ for(const band of bands){const a=Math.max(pad.l,X(band.from)-(x1===x0?0:w/Math.max(1,dates.length-1)/2)),b=Math.min(width-pad.r,X(band.to)+(x1===x0?0:w/Math.max(1,dates.length-1)/2));root.append(svg('rect',{x:a,y:pad.t,width:Math.max(1,b-a),height:h,class:'band '+(band.cls||'')}));const room=b-a-6,fit=[band.label,String(band.label).split(' · ')[0]].find(x=>x.length*6.2<=room);if(fit){const t=svg('text',{x:a+4,y:pad.t+11,class:'axis band-label'});t.textContent=fit;if(fit!==band.label){const tip=svg('title');tip.textContent=band.label;t.append(tip);}root.append(t);}}
  for(const mark of marks){if(mark.date<dates[0]||mark.date>dates.at(-1))continue;const c=svg('circle',{cx:X(mark.date),cy:pad.t+h,r:4,class:'day-mark'});const tip=svg('title');tip.textContent=mark.label;c.append(tip);root.append(c);}
  for(let i=0;i<=3;i++){const v=lo+(hi-lo)*i/3,y=Y(v);root.append(svg('line',{x1:pad.l,x2:width-pad.r,y1:y,y2:y,class:'grid'}));const t=svg('text',{x:pad.l-6,y:y+4,'text-anchor':'end',class:'axis'});t.textContent=format(v);root.append(t);}
  for(const d of [dates[0],dates[Math.floor(dates.length/2)],dates.at(-1)]){const t=svg('text',{x:X(d),y:height-6,'text-anchor':'middle',class:'axis'});t.textContent=dateLabel(d);root.append(t);}
@@ -66,9 +70,78 @@ function lineChart({series,marker,events=[],width=Math.max(320,Math.min(1100,(ch
  }
  if(onPoint)series.forEach((s,si)=>{if(s.pick===false)return;for(const p of s.points){const c=svg('circle',{cx:X(p[0]),cy:Y(p[1]),r:Math.max(4,Math.min(9,w/Math.max(s.points.length,1)/2)),class:'hit',tabindex:'0',role:'button','aria-label':(s.name?s.name+' · ':'')+dateLabel(p[0])+': '+format(p[1])+'. Объяснить точку'});const tip=svg('title');tip.textContent=(s.name?s.name+' · ':'')+dateLabel(p[0])+': '+format(p[1])+'. Нажмите, чтобы объяснить';c.append(tip);const fire=()=>{root.querySelectorAll('.hit.is-picked').forEach(n=>n.classList.remove('is-picked'));c.classList.add('is-picked');onPoint(p[0],p[1],si,s);};c.addEventListener('click',fire);c.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fire();}});root.append(c);}});
  host.append(root);
+ /* Строка-пояснение под графиком: наведение или нажатие на любой день пишет фразу целиком — значение, тот же день
+    прошлой недели и отметки дня. Работает на телефоне (касание) и с клавиатуры (стрелки). */
+ if(readout){
+  const note=el('p','chart-note');note.setAttribute('aria-live','polite');
+  const idle='Наведите или нажмите на график — здесь появится значение дня'+(grain==='day'?' и сравнение с тем же днём прошлой недели.':'.');note.textContent=idle;
+  const byDate=series.map(s=>new Map(s.points.map(p=>[p[0],p[1]])));
+  const cursor=svg('line',{x1:0,x2:0,y1:pad.t,y2:pad.t+h,class:'cursor',visibility:'hidden'});const dots=series.map((s,si)=>svg('circle',{r:3.5,class:'cursor-dot '+(s.cls||'c'+si%5),visibility:'hidden'}));root.append(cursor,...dots);
+  const weekAgo=d=>new Date(Date.parse(d)-7*864e5).toISOString().slice(0,10);
+  const wd=d=>['вс','пн','вт','ср','чт','пт','сб'][new Date(d+'T00:00:00').getDay()];
+  let at=null;
+  const show=i=>{i=Math.max(0,Math.min(dates.length-1,i));const d=dates[i];at=i;const x=X(d);cursor.setAttribute('x1',x);cursor.setAttribute('x2',x);cursor.setAttribute('visibility','visible');
+   const parts=[];series.forEach((s,si)=>{const v=byDate[si].get(d);const dot=dots[si];if(v==null){dot.setAttribute('visibility','hidden');return;}dot.setAttribute('cx',x);dot.setAttribute('cy',Y(v));dot.setAttribute('visibility','visible');
+    let t=(series.length>1||s.name?(s.name||label)+': ':'')+format(v);
+    if(grain==='day'){const pv=byDate[si].get(weekAgo(d));if(pv!=null){const ch=pv?(v-pv)/Math.abs(pv)*100:null;t+=' · к '+periodLabel(weekAgo(d),'day')+(ch==null?'':' '+(ch>0?'+':ch<0?'−':'')+df.format(Math.abs(ch))+'%')+' (было '+format(pv)+')';}}
+    parts.push(t);});
+   const extra=[...marks.filter(m=>m.date===d).map(m=>m.label),...events.filter(e=>e.date===d).map(e=>e.title)];
+   note.textContent=dateLabel(d)+(grain==='day'?', '+wd(d):'')+' — '+(parts.join('; ')||'нет значения')+(extra.length?'. '+extra.join('. '):'')+'.';};
+  const pick=e=>{const r=root.getBoundingClientRect();if(!r.width)return;const vx=(e.clientX-r.left)/r.width*width;let best=0,bd=Infinity;dates.forEach((d,i)=>{const dd=Math.abs(X(d)-vx);if(dd<bd){bd=dd;best=i;}});show(best);};
+  root.addEventListener('pointermove',pick);root.addEventListener('pointerdown',pick);
+  root.setAttribute('tabindex','0');root.addEventListener('keydown',e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();show(at==null?dates.length-1:at+(e.key==='ArrowRight'?1:-1));}});
+  root.addEventListener('focus',()=>{if(at==null)show(dates.length-1);});
+  host.append(note);
+ }
+ if(caption)host.append(el('p','chart-caption',caption));
  const legend=el('div','pulse-legend');series.forEach((s,si)=>{if(s.name){const item=el('span','pulse-legend-item '+(s.cls||'c'+si%5));item.append(el('i'),document.createTextNode(s.name));legend.append(item);}});
  if(legend.childElementCount)host.append(legend);
  return host;
+}
+/* Каскад «куда делись события»: три ступени, у каждой своя база 100% (события → отправки → ответы), иначе ответы
+   (1–2% от событий) были бы невидимы. Нажатие на строку пишет фразу целиком в строку-пояснение под каскадом. */
+function cascadeSection(cascade,{screen,pd,channelLabel}){
+ const sec=el('section','pulse-section dp-sec');
+ const head=el('div','cs-head');head.append(el('h3','','Куда делись события'));
+ const sel=el('select');sel.setAttribute('aria-label','Период каскада');
+ const wd=d=>['вс','пн','вт','ср','чт','пт','сб'][new Date(d+'T00:00:00').getDay()];
+ const optLabel=o=>o.key==='month'?'Текущий месяц · '+spanLabel(o.from,o.to):o.key==='prevMonth'?'Прошлый месяц · '+spanLabel(o.from,o.to):dateLabel(o.from)+', '+wd(o.from)+(o.from===pd?' · неполный день':'');
+ cascade.options.forEach((o,i)=>sel.add(new Option(optLabel(o),String(i))));
+ const lastDay=cascade.options.findIndex(o=>o.kind==='day');sel.value=String(lastDay>=0?lastDay:0);
+ head.append(sel);sec.append(head);
+ const body=el('div'),note=el('p','chart-note');note.setAttribute('aria-live','polite');
+ const pct=v=>v==null?'—':df.format(v)+'%',pp=v=>(v>0?'+':v<0?'−':'')+df.format(Math.abs(v))+' п.п.';
+ const draw=()=>{
+  const o=cascade.options[Number(sel.value)],now=o.now,was=o.was;body.replaceChildren();
+  body.after(note);note.textContent='Нажмите на строку — здесь появится расшифровка'+(was?' и сравнение: '+o.wasLabel+' ('+(o.wasFrom===o.wasTo?dateLabel(o.wasFrom):spanLabel(o.wasFrom,o.wasTo))+').':'.');
+  const period=o.from===o.to?dateLabel(o.from):spanLabel(o.from,o.to);
+  now.stages.forEach((st,si)=>{
+   const wst=was?.stages.find(x=>x.key===st.key);
+   const box=el('div','cs-stage');box.append(el('h4','',(si+1)+'. '+st.title+' · 100% = '+st.baseLabel+' '+nf.format(st.start)));
+   const row=(cls,label,from,width,value,share,wasShare,lossy,sentence,wasText)=>{
+    const b=el('button','cs-row '+cls);b.type='button';
+    const tr=el('span','cs-track '+cls.split(' ').filter(c=>c.startsWith('cs-')||c.startsWith('g-')).join(' '));const bar=el('i');bar.style.left=(from*100).toFixed(3)+'%';bar.style.width=Math.max(0,width*100).toFixed(3)+'%';if(!value&&value!==undefined)bar.style.minWidth='0';else if(width>0)bar.style.minWidth='2px';tr.append(bar);
+    const d=share!=null&&wasShare!=null?share-wasShare:null,tone=d==null||Math.abs(d)<0.05?'':(lossy?d>0:d<0)?'bad':'good';
+    b.append(el('span','cs-label',label),tr,el('span','cs-val',nf.format(value)),el('span','cs-share',pct(share)),el('span','cs-was '+tone,wasText!=null?wasText:wasShare==null?(was?'было —':''):'было '+pct(wasShare)+(d!=null&&Math.abs(d)>=0.05?' · '+pp(d):'')));
+    b.title=label;b.onclick=()=>{body.querySelectorAll('.cs-row.is-on').forEach(n=>n.classList.remove('is-on'));b.classList.add('is-on');note.textContent=sentence;b.closest('.cs-stage')?.append(note);};
+    box.append(b);return b;};
+   const base=st.start||0;
+   row('is-total cs-total',(si?'':'')+'Всего: '+st.baseLabel,0,base?1:0,st.start,base?100:null,null,false,period+': '+st.baseLabel+' — '+nf.format(st.start)+'. Это 100% для строк ниже.'+(wst?' '+o.wasLabel[0].toUpperCase()+o.wasLabel.slice(1)+': '+nf.format(wst.start)+(wst.start?' ('+(st.start>=wst.start?'+':'−')+df.format(Math.abs(st.start-wst.start)/wst.start*100)+'%)':'')+'.':''),wst?'было '+nf.format(wst.start):'');
+   let off=0;
+   for(const x of st.losses){
+    const wx=wst?.losses.find(y=>(x.code&&y.code===x.code)||(!x.code&&y.name===x.name));
+    const label='− '+(x.code?x.code+' · ':'')+(x.name||'без описания');
+    const sentence=period+': '+(x.code?'статус '+x.code+(x.name?' «'+x.name+'»':''):x.name)+' — '+nf.format(x.value)+', '+pct(x.share)+' от '+st.baseLabel.replace('события','событий').replace('отправки','отправок').replace('ответы','ответов')+(was?'. '+o.wasLabel[0].toUpperCase()+o.wasLabel.slice(1)+': '+(wx?nf.format(wx.value)+', '+pct(wx.share)+(x.share!=null&&wx.share!=null?' ('+pp(x.share-wx.share)+')':''):'не было')+'.':'.')+(x.group==='gap'?' Отсечки и отправки не сходятся с событиями — проверьте выгрузку.':'');
+    row('cs-loss g-'+x.group,label,base?off/base:0,base?x.value/base:0,x.value,x.share,wx?wx.share:null,true,sentence);
+    off+=x.value;}
+   const wEnd=wst?wst.endShare:null;
+   row('is-end cs-end','= '+st.endLabel,0,base?st.end/base:0,st.end,st.endShare,wEnd,false,period+': '+st.endLabel.toLowerCase()+' — '+nf.format(st.end)+', '+pct(st.endShare)+' от '+st.baseLabel.replace('события','событий').replace('отправки','отправок').replace('ответы','ответов')+(was&&wEnd!=null?'. '+o.wasLabel[0].toUpperCase()+o.wasLabel.slice(1)+': '+nf.format(wst.end)+', '+pct(wEnd)+' ('+pp(st.endShare-wEnd)+').':'.'));
+   box.append(el('p','cs-scale','Полоса во всю ширину = '+nf.format(st.start)+' ('+st.baseLabel+'). Отсеки идут по очереди слева направо, остаток — итог ступени.'));
+   body.append(box);});
+ };
+ sel.onchange=draw;draw();
+ sec.append(body,note,el('p','chart-caption','Источник: дневная выгрузка '+channelLabel+'. '+(screen?'Отправки экрана успеха — сумма sends по всем mp_status. ':'Отправки — sends по статусу 0, отсечки — события по status_det: 1002 — стоп-лист, коды политики контактов — политика. ')+'Оценки — ответы с answer_csi 1–5. Сравнение «было» — доли, в процентных пунктах'+(pd?'. '+dateLabel(pd)+' — неполный день':'')+'.'));
+ return sec;
 }
 /* Пошаговый статус: сервер сообщает реальные этапы обработки. */
 async function runJob(job,host){
@@ -1010,7 +1083,7 @@ function create(main){
   box.append(compare);
   const grid=el('div','pulse-check-charts'),lines=el('details','pc-how');lines.append(el('summary','','Динамика за 4 недели линией'));
   lines.addEventListener('toggle',()=>{if(!lines.open||grid.childElementCount)return;
-   for(const [title,key,marks] of [['Отправки'+' по дням','sends',zero],['Ответы по дням','answers',silent]]){const cell=el('div');cell.append(el('h4','pc-chart-title',title));chartHostWidth=Math.max(300,(host.clientWidth||900)/2)+24;cell.append(lineChart({series:[{points:d.days.map(x=>[x.date,x[key]]),cls:'primary'}],height:140,bands,marks,label:title+' за 4 недели'}));chartHostWidth=null;grid.append(cell);}});
+   for(const [title,key,marks] of [['Отправки'+' по дням','sends',zero],['Ответы по дням','answers',silent]]){const cell=el('div');cell.append(el('h4','pc-chart-title',title));chartHostWidth=Math.max(300,(host.clientWidth||900)/2)+24;cell.append(lineChart({series:[{points:d.days.map(x=>[x.date,x[key]]),cls:'primary'}],height:140,bands,marks,label:title+' за 4 недели',caption:METRIC_CAPTION(key,screen)+' Одна точка — один день; затенены сравниваемые недели.'}));chartHostWidth=null;grid.append(cell);}});
   lines.append(grid);box.append(lines);
   const how=el('details','pc-how');how.append(el('summary','','Как считается'),el('p','pulse-muted',d.method));box.append(how);
   if(extra)box.append(extra);
@@ -1103,10 +1176,11 @@ function create(main){
   if(M.plan)tile('План ответов на месяц',num(M.plan),'к '+dateLabel(r.through)+' '+num(M.planToDate)+' · выполнение '+Math.round(M.current.answers/M.planToDate*100)+'% · прогноз '+num(M.forecast),M.forecast<M.plan?'bad':'good');
   tile('CSI месяца',dec(M.current.csi),'прошлый месяц: '+dec(M.fullPrev.csi)+' ('+(M.current.csi!=null&&M.fullPrev.csi!=null?sgn(M.current.csi-M.fullPrev.csi,'',cf):'—')+')',toneOf(M.current.csi!=null&&M.fullPrev.csi!=null?M.current.csi-M.fullPrev.csi:null,'csi'));
   s1.append(tiles);host.append(s1);
+  if(r.cascade?.options?.length)host.append(cascadeSection(r.cascade,{screen,pd,channelLabel:r.channelLabel}));
   // 2. По дням за последний месяц
   const s2=el('section','pulse-section dp-sec');s2.append(el('h3','','По дням · '+spanLabel(days[0].date,days.at(-1).date)));
   const charts=el('div','dp-charts'),marks=r.marks;
-  for(const [title,f,fmt_] of [[sendsName,'sends',v=>nf.format(v)],['Ответы','answers',v=>nf.format(v)],['CSI','csi',v=>cf.format(v)]]){const pts=days.filter(x=>x.hasRows&&x[f]!=null&&!(f==='csi'&&x.date===pd)).map(x=>[x.date,x[f]]);if(pts.length<2)continue;const c=el('div');c.append(el('h4','pc-chart-title',title+' по дням'));chartHostWidth=380;c.append(lineChart({series:[{points:pts,cls:'primary',zeroless:f==='csi'}],height:130,format:fmt_,label:title+' по дням',events:marks,marks:pd&&f!=='csi'?[{date:pd,label:dateLabel(pd)+': неполный день'}]:[]}));chartHostWidth=null;if(pd&&f==='csi')c.append(el('p','pulse-muted','Неполный '+dateLabel(pd)+' на графике CSI не показан: оценок мало, точка исказила бы шкалу. Значение — в таблице.'));else if(pd)c.append(el('p','pulse-muted','Последняя точка — неполный день '+dateLabel(pd)));charts.append(c);}
+  for(const [title,f,fmt_] of [[sendsName,'sends',v=>nf.format(v)],['Ответы','answers',v=>nf.format(v)],['CSI','csi',v=>cf.format(v)]]){const pts=days.filter(x=>x.hasRows&&x[f]!=null&&!(f==='csi'&&x.date===pd)).map(x=>[x.date,x[f]]);if(pts.length<2)continue;const c=el('div');c.append(el('h4','pc-chart-title',title+' по дням'));chartHostWidth=380;c.append(lineChart({series:[{points:pts,cls:'primary',zeroless:f==='csi'}],height:130,format:fmt_,label:title+' по дням',events:marks,marks:pd&&f!=='csi'?[{date:pd,label:dateLabel(pd)+': неполный день'}]:[],caption:METRIC_CAPTION(f,screen)+' Одна точка — один день; дни без строк в выгрузке пропущены, не нули.'}));chartHostWidth=null;if(pd&&f==='csi')c.append(el('p','pulse-muted','Неполный '+dateLabel(pd)+' на графике CSI не показан: оценок мало, точка исказила бы шкалу. Значение — в таблице.'));else if(pd)c.append(el('p','pulse-muted','Последняя точка — неполный день '+dateLabel(pd)));charts.append(c);}
   s2.append(charts);
   const dRows=[],dTsv=[['Дата','День','События',...(screen?[]:['Стоп-листы','Политика']),sendsName,'Ответы','Конверсия, %','CSI','Оценок','Ответы к тому же дню прошлой недели, %']];
   for(const x of [...days].reverse()){const isP=x.date===pd,tr=el('tr',(x.weekday>=5||x.holiday?'is-weekend':'')+(x.hasRows?'':' is-none')+(isP?' is-partial-day':'')),dc=x.prevWeek?chg(x.answers,x.prevWeek.answers):null;

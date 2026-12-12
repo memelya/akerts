@@ -101,5 +101,5 @@ function attach(host,getEntry){
  metric.onchange=draw;period.onchange=()=>{wanted=period.value;draw();};details.ontoggle=draw;
  return {select(date){wanted=date;draw();},open(date,key){wanted=date;wantedMetric=key;details.open=true;draw();details.scrollIntoView({block:'nearest'});},refresh:draw};
 }
-window.MetricPassports={metadata,graphSeries,attach,showPoint};
+window.MetricPassports={metadata,graphSeries,attach,showPoint,formulas};
 })();

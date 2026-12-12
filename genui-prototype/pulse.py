@@ -2854,6 +2854,7 @@ class Pulse:
                 statuses.append({'status': code, 'name': names.get(code) if isinstance(names.get(code), str) else (names.get(code) or {}).get('name') if isinstance(names.get(code), dict) else None,
                                  'prev': a, 'current': b, 'prevShare': round(a / totals[0] * 100, 1) if totals[0] else None,
                                  'currentShare': round(b / totals[1] * 100, 1) if totals[1] else None})
+        cascade = self.cascade(revision, keys, channel, first, end, days, has, daily, month_start, windows, prev_start, prev_end)
         products = {p.casefold() for p in meta.get('products', [])}
         marks = [m for m in self.calendar_marks() if m['date'] >= first.isoformat() and (ident in (m.get('ids') or []) or (not m.get('ids')
                  and (not m.get('channel') or m['channel'] == channel) and (not m.get('product') or m['product'].casefold() in products)))]
@@ -2865,7 +2866,7 @@ class Pulse:
         return {'channel': channel, 'channelLabel': CHANNEL_LABELS[channel], 'id': ident, 'name': meta['name'], 'products': meta.get('products', []),
                 'top': bool(selected[0]['event'].get('isTop')), 'through': latest, 'partialDay': partial,
                 'notice': notice if notice and notice['date'] > latest else None,
-                'daily': daily, 'weeks': weeks, 'months': months, 'statuses': statuses, 'marks': marks, 'tops': tops[:20],
+                'daily': daily, 'weeks': weeks, 'months': months, 'statuses': statuses, 'cascade': cascade, 'marks': marks, 'tops': tops[:20],
                 'method': 'Дни — последний 31 день по дату выгрузки, сравнение с тем же днём прошлой недели. Недели — календарные (пн–вс) '
                           'с недели 1-го числа прошлого месяца; неполная неделя сравнивается по средним в день и с теми же днями прошлой недели. '
                           'Месяц — с начала месяца к тем же дням прошлого (ожидание с поправкой на дни недели и праздники) и к прошлому полному месяцу. '
@@ -2958,6 +2959,80 @@ class Pulse:
                           'CSI — средневзвешенный по оценкам 1–5. День без строк в выгрузке для правила «Отправки в будни» считается днём без отправок и помечен.'}
 
     # -- воронка: события → политика контактов → стоп-листы → отправки → ответы → отклик ----
+    def cascade(self, revision, keys, channel, first, end, days, has, daily, month_start, windows, prev_start, prev_end):
+        """Каскад «куда делись события»: три ступени, у каждой своя база 100%. Отсев до отправки (база — события),
+        отклик (база — отправки), оценка CSI (база — ответы). Все числа — суммы выгрузки; если отсечки и отправки
+        не сходятся с событиями, расхождение показывается отдельной строкой, а не прячется."""
+        from metric_registry import POLICY
+        policy = {str(c) for c in POLICY}
+        names = self.engine.baseline.get('statusDescriptions') or {}
+        def name(code):
+            v = names.get(code)
+            return v if isinstance(v, str) else (v or {}).get('name') if isinstance(v, dict) else None
+        codes = defaultdict(lambda: defaultdict(int))
+        if channel == 'communication':
+            for row in self.engine.store.status_days(revision, keys, first.isoformat(), end.isoformat()):
+                codes[row['date']][str(row['status'])] += row['events'] or 0
+        def total(a, b):
+            out = {'events': 0, 'sends': 0, 'answers': 0, 'rated': 0, 'codes': defaultdict(int), 'days': 0}
+            d = a
+            while d <= b:
+                iso = d.isoformat()
+                if iso in has:
+                    out['days'] += 1
+                    for f, src in (('events', 'events'), ('sends', 'sends'), ('answers', 'answers'), ('rated', 'csiSample')):
+                        out[f] += days[iso][src] or 0
+                    for c, v in codes.get(iso, {}).items():
+                        out['codes'][c] += v
+                d += dt.timedelta(days=1)
+            return out
+        def steps(t):
+            if not t['days']:
+                return None
+            ev, se, an, ra = t['events'], t['sends'], t['answers'], t['rated']
+            pct = lambda v, base: round(v / base * 100, 2) if base else None
+            out = {'events': ev, 'sends': se, 'answers': an, 'rated': ra, 'stages': []}
+            if channel == 'communication':
+                losses = []
+                for c, v in t['codes'].items():
+                    if c == '0' or not v:
+                        continue
+                    group = 'stop' if c == '1002' else 'policy' if c in policy else 'other'
+                    losses.append({'code': c, 'name': name(c), 'group': group, 'value': v})
+                losses.sort(key=lambda x: ({'stop': 0, 'policy': 1, 'other': 2}[x['group']], -x['value']))
+                if len(losses) > 6:
+                    rest = losses[5:]
+                    losses = losses[:5] + [{'code': None, 'name': 'Прочие отсечки: ' + ', '.join(x['code'] for x in rest), 'group': 'other',
+                                            'value': sum(x['value'] for x in rest), 'codes': [x['code'] for x in rest]}]
+                gap = ev - se - sum(x['value'] for x in losses)
+                if gap:
+                    losses.append({'code': None, 'name': 'Расхождение: события − отсечки − отправки', 'group': 'gap', 'value': gap})
+                for x in losses:
+                    x['share'] = pct(x['value'], ev)
+                out['stages'].append({'key': 'filter', 'title': 'Отсев до отправки', 'base': 'events', 'baseLabel': 'события',
+                                      'start': ev, 'end': se, 'endLabel': 'Отправлено (статус 0)', 'endShare': pct(se, ev), 'losses': losses})
+            out['stages'].append({'key': 'reply', 'title': 'Отклик', 'base': 'sends', 'baseLabel': 'отправки', 'start': se, 'end': an,
+                                  'endLabel': 'Ответили', 'endShare': pct(an, se),
+                                  'losses': [{'code': None, 'name': 'Не ответили', 'group': 'silent', 'value': se - an, 'share': pct(se - an, se)}]})
+            out['stages'].append({'key': 'rate', 'title': 'Оценка CSI', 'base': 'answers', 'baseLabel': 'ответы', 'start': an, 'end': ra,
+                                  'endLabel': 'Поставили оценку 1–5', 'endShare': pct(ra, an),
+                                  'losses': [{'code': None, 'name': 'Ответили без оценки CSI', 'group': 'unrated', 'value': an - ra, 'share': pct(an - ra, an)}]})
+            return out
+        options = []
+        for item in reversed(daily):
+            d = dt.date.fromisoformat(item['date'])
+            if not item['hasRows']:
+                continue
+            p = d - dt.timedelta(days=7)
+            options.append({'key': item['date'], 'kind': 'day', 'from': item['date'], 'to': item['date'], 'now': steps(total(d, d)),
+                            'was': steps(total(p, p)), 'wasLabel': 'тот же день прошлой недели', 'wasFrom': p.isoformat(), 'wasTo': p.isoformat()})
+        options.insert(0, {'key': 'month', 'kind': 'month', 'from': month_start.isoformat(), 'to': end.isoformat(), 'now': steps(total(month_start, end)),
+                           'was': steps(total(*windows['prev'])), 'wasLabel': 'те же дни прошлого месяца',
+                           'wasFrom': windows['prev'][0].isoformat(), 'wasTo': windows['prev'][1].isoformat()})
+        options.insert(1, {'key': 'prevMonth', 'kind': 'month', 'from': prev_start.isoformat(), 'to': prev_end.isoformat(),
+                           'now': steps(total(prev_start, prev_end)), 'was': None})
+        return {'options': [o for o in options if o['now']]}
+
     def funnel(self, request):
         state, revision = self.snapshot()
         channel = request.get('channel') or 'communication'
